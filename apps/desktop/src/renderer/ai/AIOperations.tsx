@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState, useSyncExternalStore } from "react";
 import type { AIOperationReport } from "@latex-editor/contracts";
-import { t } from "../i18n/index.js";
+import { getLocale, t } from "../i18n/index.js";
+import { settings } from "../settings/service.js";
 
 /** Setting reports stay with the reply that produced them; project diffs retain their existing UI. */
-export function AIOperations({ reports }: { reports: AIOperationReport[] }) {
+export const AIOperations = memo(function AIOperations({ reports }: { reports: AIOperationReport[] }) {
+  useSyncExternalStore(settings.subscribe, getLocale, getLocale);
   const [current, setCurrent] = useState(reports);
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState("");
@@ -26,4 +28,4 @@ export function AIOperations({ reports }: { reports: AIOperationReport[] }) {
     <code>{report.scope}: {JSON.stringify(report.before)} → {JSON.stringify(report.after)}</code>
     {report.status === "verified" && <button type="button" disabled={!!busy} onClick={() => void undo(report)}>{t("ai.undoChanges")}</button>}
   </section>)}{error && <p className="inline-error" role="alert">{error}</p>}</div>;
-}
+});

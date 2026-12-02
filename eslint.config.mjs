@@ -4,7 +4,7 @@ import globals from "globals";
 
 export default tseslint.config(
   {
-    ignores: ["**/dist/**", "**/node_modules/**", "**/.latex-editor/**", "vitest.config.ts", "eslint.config.mjs", "apps/desktop/vite.config.ts", "apps/desktop/src/preload/index.cjs", "apps/desktop/scripts/launch.cjs", "apps/desktop/scripts/dev.cjs", "apps/desktop/scripts/build-distribution.cjs", "apps/desktop/scripts/verify-package.cjs"]
+    ignores: ["**/dist/**", "**/node_modules/**", "**/.latex-editor/**", ".tmp/**", "release/**", "vitest.config.ts", "eslint.config.mjs", "apps/desktop/vite.config.ts", "apps/desktop/src/preload/index.cjs", "apps/desktop/scripts/launch.cjs", "apps/desktop/scripts/dev.cjs", "apps/desktop/scripts/build-distribution.cjs", "apps/desktop/scripts/verify-package.cjs"]
   },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,

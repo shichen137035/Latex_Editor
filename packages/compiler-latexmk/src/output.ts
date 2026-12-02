@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { lstat, readdir, realpath, rm } from "node:fs/promises";
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, posix, relative, resolve } from "node:path";
 
 function targetId(mainFile: string): string {
-  const identity = mainFile.replaceAll("\\", "/").replace(/^\.\//, "");
+  const normalized = posix.normalize(mainFile.replaceAll("\\", "/"));
+  const identity = process.platform === "win32" ? normalized.toLowerCase() : normalized;
   return createHash("sha256").update(identity).digest("hex").slice(0, 16);
 }
 

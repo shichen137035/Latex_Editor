@@ -31,7 +31,8 @@ export class PreviewFilterCache {
   private entries = new Map<string, FilterDocument>();
   private definitions: EnvironmentDefinition[] | undefined;
   private directives: PreviewDirectiveDefinition[] | undefined;
-  documents(documents: SearchDocument[], definitions: EnvironmentDefinition[], directives: PreviewDirectiveDefinition[], parse: (source: string, path: string, definitions: EnvironmentDefinition[], directives: PreviewDirectiveDefinition[]) => PreviewDocument): FilterDocument[] {
+  documents(documents: SearchDocument[], definitions: EnvironmentDefinition[], directives: PreviewDirectiveDefinition[], parse: (source: string, path: string, definitions: EnvironmentDefinition[], directives: PreviewDirectiveDefinition[]) => PreviewDocument, enabled = true): FilterDocument[] {
+    if (!enabled) { this.clear(); return []; }
     if (this.definitions !== definitions || this.directives !== directives) this.entries.clear();
     this.definitions = definitions; this.directives = directives;
     const files = documents.filter(item => item.fileId.toLowerCase().endsWith(".tex")), live = new Set(files.map(item => item.fileId));

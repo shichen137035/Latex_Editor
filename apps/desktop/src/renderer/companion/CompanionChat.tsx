@@ -6,11 +6,10 @@ import { useSettings } from "../settings/service.js";
 import { AIMessageContent } from "../ai/AIMessageContent.js";
 import { AIResponse } from "../ai/AIResponse.js";
 import { ReasoningEffortPicker } from "../ai/ReasoningEffortPicker.js";
-import { mergeConversation } from "../ai/conversationState.js";
-import { readAIDraft, writeAIDraft } from "../ai/draftStorage.js";
+import { mergeConversation, newestConversation } from "../ai/conversationState.js";
+import { CompanionComposer } from "./CompanionComposer.js";
 
 type Props = { onOpenSettings(): void };
-const draftKey = "companion:global";
 
 export function CompanionChat({ onOpenSettings }: Props) {
   const api = window.latexEditor?.companionChat;
@@ -23,7 +22,6 @@ export function CompanionChat({ onOpenSettings }: Props) {
   const [modelsLoading, setModelsLoading] = useState(false);
   const [conversations, setConversations] = useState<AIConversation[]>([]);
   const [activeId, setActiveId] = useState<string>();
-  const [draft, setDraft] = useState(() => readAIDraft(draftKey) || readAIDraft("companion:home"));
   const [approvals, setApprovals] = useState<AIApprovalRequest[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -43,7 +41,8 @@ export function CompanionChat({ onOpenSettings }: Props) {
   const modeConversations = useMemo(() => conversations.filter(item => item.mode === mode), [conversations, mode]);
   const upsert = useCallback((incoming: AIConversation) => setConversations(existing => {
     const current = existing.find(item => item.id === incoming.id);
-    return [current ? mergeConversation(current, incoming) : incoming, ...existing.filter(item => item.id !== incoming.id)].sort((a, b) => b.updatedAt - a.updatedAt);
+    const next = current ? mergeConversation(current, incoming) : incoming;
+    return next === current ? existing : [next, ...existing.filter(item => item.id !== incoming.id)].sort((a, b) => b.updatedAt - a.updatedAt);
   }), []);
 
   const refreshStatus = useCallback(async () => {
@@ -76,6 +75,15 @@ export function CompanionChat({ onOpenSettings }: Props) {
 
   useEffect(() => {
     let current = true;
+    const pending = new Map<string, AIConversation>();
+    let updateTimer: number | undefined;
+    const flush = () => {
+      if (updateTimer !== undefined) window.clearTimeout(updateTimer);
+      updateTimer = undefined;
+      if (!current) return;
+      for (const incoming of pending.values()) upsert(incoming);
+      pending.clear();
+    };
     setConversations([]);
     setActiveId(undefined);
     if (!api) return;
@@ -93,15 +101,13 @@ export function CompanionChat({ onOpenSettings }: Props) {
         return;
       }
       const incoming = update.payload;
-      upsert(incoming);
+      pending.set(incoming.id, newestConversation(pending.get(incoming.id), incoming));
+      if (!incoming.activeTaskId && !incoming.messages.some(message => message.status === "streaming")) flush();
+      else if (updateTimer === undefined) updateTimer = window.setTimeout(flush, 50);
     });
-    return () => { current = false; unsubscribe(); };
+    return () => { current = false; if (updateTimer !== undefined) window.clearTimeout(updateTimer); pending.clear(); unsubscribe(); };
   }, [api, upsert]);
 
-  useEffect(() => {
-    writeAIDraft(draftKey, draft);
-  }, [draft]);
-  useEffect(() => { writeAIDraft("companion:home", ""); }, []);
   useEffect(() => { if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight; }, [active?.messages.length, active?.messages.at(-1)?.content]);
 
   const selectMode = async (next: AIMode) => {
@@ -153,10 +159,9 @@ export function CompanionChat({ onOpenSettings }: Props) {
     finally { setChecking(false); void refreshStatus(); }
   };
 
-  const send = async () => {
-    if (!api || !draft.trim() || busy || running || status?.auth !== "signed_in") return;
+  const send = async (submitted: string) => {
+    if (!api || !submitted.trim() || busy || running || status?.auth !== "signed_in") return false;
     setBusy(true); setError("");
-    const submitted = draft;
     try {
       let conversation = active?.mode === mode ? active : undefined;
       if (!conversation) {
@@ -168,10 +173,11 @@ export function CompanionChat({ onOpenSettings }: Props) {
       if (started) {
         upsert(started.conversation);
         setActiveId(started.conversation.id);
-        setDraft(current => current === submitted ? "" : current);
+        return true;
       }
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setBusy(false); }
+    return false;
   };
 
   const stop = async () => {
@@ -215,9 +221,6 @@ export function CompanionChat({ onOpenSettings }: Props) {
       </div>
       {error && <div className="inline-error" role="alert">{error}</div>}
         {approvals.filter(request => request.conversationId === activeId).map(request => <AIApprovalCard key={request.id} request={request} onResolve={resolveApproval}/>)}
-      <form className="companion-chat-compose" onSubmit={event => { event.preventDefault(); void send(); }}>
-        <textarea aria-label={t("ai.messagePlaceholder")} placeholder={t("ai.messagePlaceholder")} value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (!event.nativeEvent.isComposing && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void send(); } }} />
-        {running ? <button type="button" onClick={() => void stop()}>{t("ai.stop")}</button> : <button type="submit" disabled={busy || !draft.trim() || status?.auth !== "signed_in"}>{t("ai.send")}</button>}
-      </form>
+      <CompanionComposer busy={busy} running={running} signedIn={status?.auth === "signed_in"} onSend={send} onStop={() => void stop()}/>
   </div>;
 }

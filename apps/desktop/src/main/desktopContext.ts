@@ -16,9 +16,11 @@ import type { CodexAppServer } from "./ai/codex-app-server.js";
 import type { CopilotChatService } from "./ai/copilot-chat.js";
 import type { AIWorkspaceService } from "./ai/ai-workspace.js";
 import type { ProjectHistoryService } from "./project-history.js";
+import type { ProjectAnnotationService } from "./project-annotations.js";
 
 /** Services composed once during Electron startup and shared by IPC modules. */
 export interface DesktopContext {
+  annotations: ProjectAnnotationService;
   capabilities: CapabilityService;
   registry: SQLiteProjectRegistry;
   projects: ProjectService;

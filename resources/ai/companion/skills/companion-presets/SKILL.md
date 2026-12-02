@@ -1,8 +1,10 @@
 ---
 name: companion-presets
-description: Select or prepare named configurations without overwriting unrelated preferences.
+description: Prepare named settings presets and guide users through saving or applying them.
 ---
 
 # Companion Presets
 
-Discover whether preset operations are currently available. Read existing configuration metadata and clarify the intended scope. Prepare only the relevant settings, preserve unrelated preferences, validate before applying, and verify afterward. If the registry exposes no preset capability, explain the settings-manager GUI rather than claiming to save or apply one.
+Identify the settings group and scope. Check the registry for the requested preset action. Use only relevant preferences, validate before applying, and verify the result.
+
+For actions unavailable through the registry, guide the user to Settings → General → Advanced → Settings presets, or the Settings presets button in the relevant manager. You can still propose values for the user to save.

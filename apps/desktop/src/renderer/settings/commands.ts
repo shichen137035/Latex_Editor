@@ -14,6 +14,7 @@ export const commandCatalog = {
   "sidebar.library": { label: "activity.library", group: "navigation", context: "workspace", contextLabel: "shortcut.context.workspace", defaultBinding: "Mod+Shift+3" },
   "sidebar.history": { label: "activity.history", group: "navigation", context: "workspace", contextLabel: "shortcut.context.workspace", defaultBinding: "Mod+Shift+5" },
   "sidebar.relations": { label: "activity.relations", group: "navigation", context: "workspace", contextLabel: "shortcut.context.workspace", defaultBinding: "Mod+Shift+6" },
+  "sidebar.annotations": { label: "activity.annotations", group: "navigation", context: "workspace", contextLabel: "shortcut.context.workspace", defaultBinding: "Mod+Shift+8" },
   "sidebar.help": { label: "activity.help", group: "general", context: "workspace", contextLabel: "shortcut.context.workspace", defaultBinding: "Mod+Shift+7" },
   "edit.replace": { label: "menu.replace", group: "search", context: "workspace.editor.source", contextLabel: "command.context.source", defaultBinding: "Mod+H" },
   "navigation.back": { label: "command.navigationBack", group: "navigation", context: "workspace", contextLabel: "command.context.global", defaultBinding: "Mod+B" },

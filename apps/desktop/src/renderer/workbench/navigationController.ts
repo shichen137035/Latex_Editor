@@ -14,13 +14,16 @@ export interface NavigationRequest {
 
 interface OpenEditorTab { path: string; content: string }
 type SavedPosition = { offset: number; scrollTop: number };
+type NavigationPosition = { offset?: number | undefined; line?: number | undefined; column?: number | undefined };
 
 export interface NavigationControllerOptions {
-  canSync?(): boolean;
+  canSync?(path?: string): boolean;
   reportSyncError?(message: string): void;
   project: Project;
   api: Window["latexEditor"];
   pdfFile: string | undefined;
+  pdfFileRef?: MutableRefObject<string | undefined>;
+  pdfRevisionRef?: MutableRefObject<number>;
   layout: PersistedLayout;
   layoutRef?: MutableRefObject<PersistedLayout>;
   setLayout: Dispatch<SetStateAction<PersistedLayout>>;
@@ -43,8 +46,9 @@ export interface NavigationControllerOptions {
 }
 
 export function createNavigationController(options: NavigationControllerOptions) {
-  const reportError = (error: unknown, nonce: number, sequence: number) => {
-    if (nonce !== options.navigationNonce.current || sequence !== options.fileOpenSequence.current) return;
+  const syncStillCurrent = (nonce: number, sequence: number, revision: number | undefined) => nonce === options.navigationNonce.current && sequence === options.fileOpenSequence.current && (!options.pdfFileRef || options.pdfFileRef.current === options.pdfFile) && options.pdfRevisionRef?.current === revision;
+  const reportError = (error: unknown, nonce: number, sequence: number, revision: number | undefined) => {
+    if (!syncStillCurrent(nonce, sequence, revision)) return;
     const message = error instanceof Error ? error.message : String(error);
     if (options.reportSyncError) options.reportSyncError(message);
     else window.alert(message);
@@ -111,8 +115,11 @@ export function createNavigationController(options: NavigationControllerOptions)
     return targetLayout;
   };
 
-  const navigateTo = async (path: string, position: { offset?: number | undefined; line?: number | undefined; column?: number | undefined } = {}, view: "preserve" | "source" | "preview" = "preserve", recordHistory = true, referenceOrigin?: NavigationLocation) => {
+  const navigateTo = async (path: string, destination: NavigationPosition | (() => NavigationPosition | undefined) = {}, view: "preserve" | "source" | "preview" = "preserve", recordHistory = true, referenceOrigin?: NavigationLocation) => {
     if (options.prepareNavigation?.() === false) return;
+    // Committing a local draft can move the target before this jump starts.
+    const position = typeof destination === "function" ? destination() : destination;
+    if (!position) return;
     const origin = recordHistory && (path !== options.activePathRef.current || position.offset !== undefined || position.line !== undefined) ? referenceOrigin ?? currentNavigationOrigin() : undefined;
     const targetLayout = await openNavigationTarget(path, position, view);
     if (!targetLayout) return;
@@ -143,29 +150,33 @@ export function createNavigationController(options: NavigationControllerOptions)
   };
 
   const forwardSyncToPdf = async (path: string, line: number, column = 1) => {
-    if (options.canSync?.() === false) return;
+    if (options.prepareNavigation?.() === false) return;
+    if (options.canSync?.(path) === false) return;
     if (!options.api || !options.pdfFile || !path.toLocaleLowerCase().endsWith(".tex")) return;
     const nonce = ++options.navigationNonce.current, sequence = options.fileOpenSequence.current;
+    const revision = options.pdfRevisionRef?.current;
     options.setNavigationRequest(undefined);
     try {
       const target = await options.api.synctex.forward(options.project.id, path, options.pdfFile, line, column);
-      if (nonce !== options.navigationNonce.current || sequence !== options.fileOpenSequence.current) return;
+      if (!syncStillCurrent(nonce, sequence, revision) || options.canSync?.(path) === false) return;
       options.setPdfTarget({ ...target, requestId: Date.now() });
       options.setLayout((value) => value.mode === "split" ? { ...value, rightPane: "pdf" } : { ...value, singlePane: "pdf" });
-    } catch (error) { reportError(error, nonce, sequence); }
+    } catch (error) { reportError(error, nonce, sequence, revision); }
   };
 
   const reverseSyncFromPdf = async (page: number, x: number, y: number) => {
+    if (options.prepareNavigation?.() === false) return;
     if (options.canSync?.() === false) return;
     if (!options.api || !options.pdfFile) return;
     const nonce = ++options.navigationNonce.current, sequence = options.fileOpenSequence.current;
+    const revision = options.pdfRevisionRef?.current;
     options.setNavigationRequest(undefined);
     try {
       const target = await options.api.synctex.reverse(options.project.id, options.pdfFile, page, x, y);
-      if (nonce !== options.navigationNonce.current || sequence !== options.fileOpenSequence.current) return;
+      if (!syncStillCurrent(nonce, sequence, revision) || options.canSync?.(target.file) === false) return;
       const pane = options.lastTextPane.current;
       await navigateTo(target.file, { line: target.line, column: target.column }, pane);
-    } catch (error) { reportError(error, nonce, sequence); }
+    } catch (error) { reportError(error, nonce, sequence, revision); }
   };
 
   return { currentNavigationOrigin, requestPreviewAtSourcePosition, navigateTo, navigateBack, navigateForward, forwardSyncToPdf, reverseSyncFromPdf };

@@ -103,6 +103,25 @@ export async function resolveSafeProjectPath(rootPath: string, relativePath: str
   }
 }
 
+/** Entry mutations act on the link itself while still checking every parent. */
+async function resolveSafeProjectEntry(rootPath: string, relativePath: string, mustExist: boolean): Promise<string> {
+  const normalized = validateRelativePath(relativePath);
+  const canonicalRoot = await realpath(rootPath);
+  const candidate = resolve(canonicalRoot, ...normalized.split("/"));
+  const parent = await nearestExistingAncestor(dirname(candidate));
+  if (!isWithin(canonicalRoot, candidate) || !isWithin(canonicalRoot, parent)) {
+    throw new AppError("PATH_OUTSIDE_PROJECT", `Parent path escapes project root: ${relativePath}`);
+  }
+  if (mustExist) {
+    try { await lstat(candidate); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new AppError("FILE_NOT_FOUND", `File not found: ${relativePath}`);
+      throw error;
+    }
+  }
+  return candidate;
+}
+
 export class NodeProjectEnvironment {
   async inspectDirectory(folderPath: string): Promise<DirectoryInspection> {
     const absolute = resolve(folderPath);
@@ -289,8 +308,8 @@ export class NodeProjectFileService {
   async renameEntry(projectId: string, fromRelativePath: string, toRelativePath: string): Promise<void> {
     const project = this.#projects.getProject(projectId);
     this.#assertWritable(project);
-    const source = await resolveSafeProjectPath(project.canonicalPath, fromRelativePath, true);
-    const target = await resolveSafeProjectPath(project.canonicalPath, toRelativePath, false);
+    const source = await resolveSafeProjectEntry(project.canonicalPath, fromRelativePath, true);
+    const target = await resolveSafeProjectEntry(project.canonicalPath, toRelativePath, false);
     const sourceInfo = await lstat(source);
     if (sourceInfo.isDirectory() && isWithin(await realpath(source), target)) {
       throw new AppError("INVALID_MOVE_TARGET", "Cannot move a folder into itself or one of its descendants.");
@@ -345,7 +364,7 @@ export class NodeProjectFileService {
   async removeEntry(projectId: string, relativePath: string): Promise<void> {
     const project = this.#projects.getProject(projectId);
     this.#assertWritable(project);
-    const target = await resolveSafeProjectPath(project.canonicalPath, relativePath, true);
+    const target = await resolveSafeProjectEntry(project.canonicalPath, relativePath, true);
     await rm(target, { recursive: true, force: false });
     this.#projects.touchEditedAt(projectId);
   }

@@ -21,12 +21,12 @@ async function until(script, label) {
     if (await evaluate(script)) return;
     await delay(100);
   }
-  console.error('PDF failure state:', await evaluate(`JSON.stringify({ label: document.querySelector('.pdf-origin-label')?.textContent, errors: Array.from(document.querySelectorAll('.pdf-viewer-error')).map(node=>node.textContent), pages: Array.from(document.querySelectorAll('.pdf-page')).map(node=>({page:node.dataset.page,top:node.getBoundingClientRect().top,canvas:!!node.querySelector('canvas'),text:node.querySelector('.textLayer')?.textContent?.slice(0,90)})) })`));
+  console.error('PDF failure state:', await evaluate(`JSON.stringify({ visibility: document.visibilityState, focused: document.hasFocus(), label: document.querySelector('.pdf-origin-label')?.textContent, errors: Array.from(document.querySelectorAll('.pdf-viewer-error')).map(node=>node.textContent), pages: Array.from(document.querySelectorAll('.pdf-page')).map(node=>({page:node.dataset.page,top:node.getBoundingClientRect().top,canvas:!!node.querySelector('canvas'),text:node.querySelector('.textLayer')?.textContent?.slice(0,90)})) })`));
   await writeFile(join(root, 'failure.png'), (await page.webContents.capturePage()).toPNG());
   throw new Error(`Timed out: ${label}`);
 }
 function source(marker, count = 6) {
-  return '\\documentclass{article}\n\\begin{document}\n' + Array.from({length:count}, (_, index) => `${marker} page ${index+1}.\\par ${'Readable prose. '.repeat(40)}${index<count-1?'\\newpage':''}\n`).join('') + '\\end{document}\n';
+  return '\\documentclass{article}\n\\begin{document}\n\\section{PDF navigation}\n' + Array.from({length:count}, (_, index) => `${marker} page ${index+1}.\\par ${'Readable prose. '.repeat(40)}${index<count-1?'\\newpage':''}\n`).join('') + '\\end{document}\n';
 }
 async function compileUi(expectedSource, projectId) {
   await evaluate('document.querySelector(".compile-button").click()');
@@ -54,7 +54,7 @@ async function replaceSource(text) {
   // insertText, especially after a compiler diagnostic has taken focus.
   await delay(100);
   await page.webContents.insertText(text);
-  const marker=text.split(/\r?\n/)[2]?.split(' ')[0];
+  const marker=text.split(/\r?\n/).find(line => line.trim() && !line.trim().startsWith('\\'))?.trim().split(' ')[0];
   if(marker) await until(`document.querySelector(".editor-surface .monaco-editor .view-lines")?.innerText.includes(${JSON.stringify(marker)})`, `source editor contains ${marker}`);
 }
 async function readingPosition() {
@@ -63,6 +63,8 @@ async function readingPosition() {
 async function run() {
   while (!BrowserWindow.getAllWindows().length) await delay(50);
   page = BrowserWindow.getAllWindows()[0];
+  // Keep page visibility updates running when another window covers the test.
+  page.webContents.setBackgroundThrottling(false);
   await until('!!window.latexEditor && !!document.querySelector(".project-directory-v044")','directory');
   const project = await evaluate(`window.latexEditor.projects.create({name:"pdf-regression",parentPath:${JSON.stringify(projects)}})`);
   const id=JSON.stringify(project.id);
@@ -75,6 +77,16 @@ async function run() {
   await until('!!document.querySelector(".editor-surface .monaco-editor textarea")','source editor');
   await compileUi(undefined,id);
   await until('document.querySelectorAll(".pdf-page").length===6 && !!document.querySelector(".pdf-page canvas")','six-page PDF');
+  await evaluate(`Array.from(document.querySelectorAll('.view-switch button')).find(button => button.textContent.trim() === 'Visual').click()`);
+  await until(`document.querySelector('.structured-preview')?.textContent.includes('Original page 2.')`, 'second-page body in Visual preview');
+  const bodyPoint = `(() => { const root=document.querySelector('.structured-preview'), walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT); let node; while(node=walker.nextNode()){ const start=node.nodeValue.indexOf('Original page 2.'); if(start<0)continue; const range=document.createRange();range.setStart(node,start);range.setEnd(node,start+8);const rect=range.getClientRects()[0];return {target:node.parentElement,x:rect.left+4,y:rect.top+4};} })()`;
+  await evaluate(`(() => {const point=${bodyPoint},root=document.querySelector('.structured-preview');root.scrollTop+=point.y-root.getBoundingClientRect().top-200;})()`);
+  await delay(150);
+  await evaluate(`(() => { const point=${bodyPoint};point.target.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,clientX:point.x,clientY:point.y})); })()`);
+  await until("!!document.querySelector('.pdf-page[data-page=\"2\"] .pdf-sync-marker')", 'body synchronization points to page two instead of the outer section on page one');
+  console.log('PASS Visual body SyncTeX uses the clicked source line instead of the enclosing section header');
+  await evaluate(`Array.from(document.querySelectorAll('.view-switch button')).find(button => button.textContent.trim() === 'Code').click()`);
+  await until('!!document.querySelector(".editor-surface .monaco-editor textarea")', 'return to Code after body synchronization');
   await evaluate(`(() => { const root=document.querySelector('.pdf-viewer'); const page=root.querySelector('[data-page="4"]'); root.scrollTop=page.getBoundingClientRect().top-root.getBoundingClientRect().top+root.scrollTop+page.clientHeight*.35; })()`);
   await delay(200); const before=await readingPosition(); assert.equal(before.page,4);
   await until(`!document.querySelector('.pdf-page[data-page="1"] canvas') && !!document.querySelector('.pdf-page[data-page="4"] canvas')`, 'offscreen PDF bitmap released while the visible page remains rendered');

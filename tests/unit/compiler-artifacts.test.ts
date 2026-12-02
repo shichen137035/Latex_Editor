@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -7,6 +7,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { expect, it, vi } from "vitest";
 import { LatexmkCompilerService } from "../../packages/compiler-latexmk/src/index.js";
+import { documentOutputDirectory, pruneStaleDocumentOutputs } from "../../packages/compiler-latexmk/src/output.js";
 
 vi.mock("node:child_process", async importOriginal => {
   const original = await importOriginal<{ spawn: typeof spawn }>();
@@ -102,6 +103,50 @@ const timer = setInterval(() => {
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+it("rejects linked build directories before writing or pruning external files", async () => {
+  const root = await mkdtemp(join(tmpdir(), "texweave-compile-linked-build-"));
+  try {
+    const project = join(root, "project"), external = join(root, "external");
+    await mkdir(project);
+    await mkdir(join(project, ".texweave"));
+    await mkdir(external);
+    const log = join(external, `${randomUUID()}.log`);
+    await writeFile(log, "Unrelated external log");
+    await symlink(external, join(project, ".texweave/build"), process.platform === "win32" ? "junction" : "dir");
+    const compiler = await fakeWorkspaceCompiler(project, "require('node:fs').writeFileSync('main.pdf', 'PDF');");
+
+    await expect(compiler.pruneBuildArtifacts(project)).rejects.toMatchObject({ code: "PATH_OUTSIDE_PROJECT" });
+    await expect(compiler.compileWorkspace({ workspaceRoot: project, mainFile: "main.tex" })).rejects.toMatchObject({ code: "PATH_OUTSIDE_PROJECT" });
+    expect(await readFile(log, "utf8")).toBe("Unrelated external log");
+    expect(await readdir(external)).toEqual([basename(log)]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("keeps current target outputs and leaves directory links untouched during stale-target cleanup", async () => {
+  const root = await mkdtemp(join(tmpdir(), "texweave-target-cleanup-"));
+  try {
+    const project = join(root, "project"), external = join(root, "external");
+    const current = documentOutputDirectory(project, "Nested/Paper.tex", "main.tex");
+    const stale = documentOutputDirectory(project, "removed.tex", "main.tex");
+    await mkdir(current, { recursive: true });
+    await mkdir(stale);
+    await mkdir(external);
+    await writeFile(join(current, "Paper.pdf"), "Current PDF");
+    await writeFile(join(external, "keep.log"), "External data");
+    await symlink(external, join(project, ".texweave/build/targets/0123456789abcdef"), process.platform === "win32" ? "junction" : "dir");
+
+    await pruneStaleDocumentOutputs(project, [process.platform === "win32" ? "nested/paper.tex" : "Nested/Paper.tex"]);
+    expect(await readFile(join(current, "Paper.pdf"), "utf8")).toBe("Current PDF");
+    await expect(readdir(stale)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(join(external, "keep.log"), "utf8")).toBe("External data");
+
+    await rm(join(project, ".texweave/build/targets"), { recursive: true });
+    await symlink(external, join(project, ".texweave/build/targets"), process.platform === "win32" ? "junction" : "dir");
+    await pruneStaleDocumentOutputs(project, []);
+    expect(await readFile(join(external, "keep.log"), "utf8")).toBe("External data");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 it("serializes the same build directory and keeps immutable per-run PDF results", async () => {
   const root = await mkdtemp(join(tmpdir(), "texweave-compile-artifacts-"));
   try {
@@ -150,6 +195,35 @@ it("drains stdout and stderr arriving after exit but before the process pipes cl
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+it("pauses compiler output until a busy log stream drains", async () => {
+  const root = await mkdtemp(join(tmpdir(), "texweave-compile-backpressure-"));
+  try {
+    const compiler = await fakeWorkspaceCompiler(root, "");
+    await writeFile(join(root, "main.pdf"), "PDF");
+    vi.spyOn(compiler, "detectToolchain").mockResolvedValue({ available: true, executable: process.execPath });
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() }) as unknown as ChildProcessWithoutNullStreams;
+    let outputPaused = false;
+    vi.mocked(spawn).mockImplementationOnce(() => {
+      setImmediate(() => {
+        child.stdout.write(Buffer.alloc(256 * 1024, "x"));
+        outputPaused = child.stdout.isPaused() && child.stderr.isPaused();
+        child.stdout.end("final stdout\n");
+        child.stderr.end("final stderr\n");
+        let ended = 0;
+        const close = () => { if (++ended === 2) child.emit("close", 0, null); };
+        child.stdout.once("end", close);
+        child.stderr.once("end", close);
+      });
+      return child;
+    });
+    const result = await compiler.compileWorkspace({ workspaceRoot: root, mainFile: "main.tex" });
+    expect(outputPaused).toBe(true);
+    expect(result.stdoutTail).toContain("final stdout");
+    expect(result.stderrTail).toContain("final stderr");
+    expect(await readFile(result.logPath!, "utf8")).toHaveLength(256 * 1024 + "final stdout\nfinal stderr\n".length);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 it("reports log write errors without an unhandled stream error or a hanging build", async () => {
   const root = await mkdtemp(join(tmpdir(), "texweave-compile-log-error-"));
   try {
@@ -173,6 +247,47 @@ it("closes the compilation log when the compiler fails to spawn", async () => {
     // Detection can succeed before an executable is removed or replaced.
     vi.spyOn(compiler, "detectToolchain").mockResolvedValue({ available: true, executable: missingExecutable });
     await expect(compiler.compileWorkspace({ workspaceRoot: root, mainFile: "main.tex" })).rejects.toMatchObject({ code: "TOOLCHAIN_NOT_FOUND" });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("does not launch a compiler after cancellation during toolchain detection", async () => {
+  const root = await mkdtemp(join(tmpdir(), "texweave-compile-cancel-detection-"));
+  try {
+    const id = randomUUID();
+    const compiler = await fakeWorkspaceCompiler(root, "require('node:fs').writeFileSync('main.pdf', 'Unexpected build');", { next: () => id });
+    let finishDetection!: () => void;
+    const detection = new Promise<void>(resolve => { finishDetection = resolve; });
+    const detect = vi.spyOn(compiler, "detectToolchain").mockImplementation(async () => {
+      await detection;
+      return { available: true, executable: process.execPath };
+    });
+    const spawns = vi.mocked(spawn).mock.calls.length;
+    const compiling = compiler.compileWorkspace({ workspaceRoot: root, mainFile: "main.tex" });
+    await vi.waitFor(() => expect(detect).toHaveBeenCalledOnce());
+    expect(await compiler.cancel(id)).toEqual({ cancelled: true });
+    finishDetection();
+    const result = await compiling;
+    expect(result.status).toBe("cancelled");
+    expect(vi.mocked(spawn).mock.calls.length).toBe(spawns);
+    await expect(readFile(join(root, "main.pdf"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(compiler.busy).toBe(false);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("bounds oversized diagnostic logs while retaining first and final errors and the complete file", async () => {
+  const root = await mkdtemp(join(tmpdir(), "texweave-compile-large-log-"));
+  try {
+    const compiler = await fakeWorkspaceCompiler(root, `const fs = require('node:fs');
+fs.writeFileSync('main.log', '! LaTeX Error: Early diagnostic.\\nl.1 source\\n' + 'ordinary compiler output\\n'.repeat(500000) + '! LaTeX Error: Final diagnostic.\\nl.2 source\\n');
+process.exit(1);`);
+    const result = await compiler.compileWorkspace({ workspaceRoot: root, mainFile: "main.tex" });
+    expect(result.status).toBe("failed");
+    expect(result.diagnostics.some(item => item.message.includes("Early diagnostic"))).toBe(true);
+    expect(result.diagnostics.some(item => item.message.includes("Final diagnostic"))).toBe(true);
+    expect(result.diagnostics.some(item => item.code === "COMPILATION_LOG_TRUNCATED")).toBe(true);
+    const fullLog = await readFile(join(root, "main.log"), "utf8");
+    expect(fullLog.length).toBeGreaterThan(8 * 1024 * 1024);
+    expect(fullLog).not.toContain("Middle of oversized diagnostic log omitted");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

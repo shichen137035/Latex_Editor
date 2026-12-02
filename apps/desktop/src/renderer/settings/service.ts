@@ -6,6 +6,7 @@ import { setLocale } from "../i18n/index.js";
 let snapshot: SettingsSnapshot = { global: {}, project: {} };
 let projectId: string | undefined;
 let revision = 0;
+let loadSequence = 0;
 let error = "";
 const listeners = new Set<() => void>();
 if (typeof window !== "undefined") window.latexEditor?.settings.onUpdate?.(update => {
@@ -26,7 +27,9 @@ export const settings = {
   projectId: () => projectId,
   subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
   async load(id?: string) {
+    const sequence = ++loadSequence;
     const next = await window.latexEditor!.settings.get(id);
+    if (sequence !== loadSequence) return;
     projectId = id; snapshot = next; publish();
   },
   async set<K extends PreferenceKey>(key: K, value: PreferenceValues[K] | undefined, scope: "global" | "project" = "global") {
@@ -45,15 +48,19 @@ export const settings = {
   },
   reset(key: PreferenceKey, scope: "global" | "project" = "global") { return settings.set(key, undefined, scope); },
   async applyPreset(id: string, scope: "global" | "project" = "global") {
+    const requestedProject = projectId;
+    const requestedLoad = loadSequence;
     try {
       const target = scope === "project" ? projectId : undefined;
       if (scope === "project" && !target) throw new Error(t("ui.service.no_active_project"));
       const next = await window.latexEditor!.settings.applyPreset(id, target);
-      snapshot = target ? next : { ...snapshot, global: next.global, ...(next.toolchain ? { toolchain: next.toolchain } : {}) };
+      if (!target) snapshot = { ...snapshot, global: next.global, ...(next.toolchain ? { toolchain: next.toolchain } : {}) };
+      else if (projectId === target) snapshot = next;
       error = ""; publish();
       window.dispatchEvent(new Event("texweave-themes-changed"));
     } catch (reason) {
-      await settings.load(projectId);
+      // Recovery for an old request must not supersede a project/home load.
+      if (requestedLoad === loadSequence && requestedProject === projectId) await settings.load(requestedProject);
       error = reason instanceof Error ? reason.message : String(reason); publish();
       throw reason;
     }

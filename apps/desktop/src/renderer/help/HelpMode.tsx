@@ -101,9 +101,9 @@ export function HelpMode({ disabled = false }: { disabled?: boolean }) {
         {target?.topic.disabled && <p className="help-mode-unavailable">{t("helpDetail.unavailable")}</p>}
       </div>
       {related.length > 0 && <details className="help-mode-contents" ref={contents}><summary>{t("helpDetail.contents", { count: related.length })}</summary><div>{related.map(item => <button key={`${item.topic.id}:${related.indexOf(item)}`} aria-pressed={item.element === target?.element} onClick={() => setTarget(item)}>{item.topic.titleText || t(item.topic.title)}{item.topic.disabled && <small>{t("common.unavailable")}</small>}</button>)}</div></details>}
-      <div className="help-mode-level-controls"><button data-help-enter aria-keyshortcuts="Q" disabled={!navigation.children.length} onClick={enter}>{t("helpKeyboard.enter")} <kbd>Q</kbd></button><button data-help-back aria-keyshortcuts="Backspace" disabled={!navigation.parent} onClick={leave}>{t("helpKeyboard.back")} <kbd>Backspace</kbd></button></div>
+      <div className="help-mode-level-controls"><button data-help-enter aria-keyshortcuts="Q" disabled={!navigation.children.length} onClick={enter}>{t("helpKeyboard.enter")} <kbd>{displayBinding("Q")}</kbd></button><button data-help-back aria-keyshortcuts="Backspace" disabled={!navigation.parent} onClick={leave}>{t("helpKeyboard.back")} <kbd>{displayBinding("Backspace")}</kbd></button></div>
       <footer><button aria-keyshortcuts="ArrowLeft" onClick={() => step(-1)}>{t("helpMode.previous")}</button><button aria-keyshortcuts="ArrowRight" onClick={() => step(1)}>{t("helpMode.next")}</button><button onClick={() => setActive(false)}>{t("helpMode.exit")}</button></footer>
-      <small>{shortcut} · Esc</small>
+      <small>{shortcut} · {displayBinding("Esc")}</small>
       <small>{t("helpKeyboard.hint")}</small>
     </section>
   </>, document.body);

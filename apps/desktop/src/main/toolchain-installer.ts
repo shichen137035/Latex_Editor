@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, open, writeFile, cp, lstat, realpath } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep, parse } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { LatexToolchain, ToolchainInstallStatus, ToolchainInstallSelection } from "@latex-editor/contracts" with { "resolution-mode": "import" };
 
 import { selectedFiles, selectedPackages, validateSelection } from "./toolchain-components.js";
@@ -51,6 +52,21 @@ export function windowsTinyTexAsset(release: unknown, bundle: "TinyTeX-0" | "Tin
 }
 
 type Run = (executable: string, args: string[], cwd: string, signal: AbortSignal, output: (text: string) => void, env?: NodeJS.ProcessEnv) => Promise<void>;
+
+async function publishToolchain(source: string, target: string, signal: AbortSignal): Promise<void> {
+  const waits = [25, 50, 100, 200, 400, 800];
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    try { await rename(source, target); return; }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      // Scanners may briefly hold newly extracted executables open on Windows.
+      // Keep the extracted tree intact and retry only replacement/locking errors.
+      if (!code || !["EPERM", "EACCES", "EBUSY"].includes(code) || attempt === waits.length) throw error;
+      await delay(waits[attempt], undefined, { signal });
+    }
+  }
+}
 
 /** Commands are fixed executables and argument arrays, never user-built shell strings. */
 async function run(executable: string, args: string[], cwd: string, signal: AbortSignal, output: (text: string) => void, env = process.env): Promise<void> {
@@ -312,7 +328,7 @@ export class LatexToolchainInstaller {
         if (!existsSync(join(source, "tlpkg", "tlperl", "bin", "perl.exe")) || !existsSync(join(source, "texmf-dist", "scripts", "texlive", "tlmgr.pl"))) throw new Error("The downloaded bundle is missing its package manager or Perl runtime.");
         signal.throwIfAborted();
         if (existsSync(target)) await rmdir(target); // Only succeeds for an empty folder.
-        await rename(source, target);
+        await publishToolchain(source, target, signal);
         await writeFile(marker, JSON.stringify({ schemaVersion: 1, distribution: "tinytex", source: asset.browser_download_url, digest: asset.digest }, null, 2));
       }
       this.#phase("installing");

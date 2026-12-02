@@ -57,6 +57,13 @@ export function sourceOffsetAtLine(source: string, line: number, column = 1): nu
   return Math.min(start + Math.max(0, column - 1), end < 0 ? source.length : start + end);
 }
 
+/** SyncTeX often supplies no column. Indentation before a heading belongs to
+ * the previous preview scope, so align a line-only request with its content. */
+export function previewOffsetAtLine(source: string, line: number, column = 1): number {
+  const offset = sourceOffsetAtLine(source, line, column);
+  return column <= 1 ? offset + (/^[\t ]*/.exec(source.slice(offset))?.[0].length ?? 0) : offset;
+}
+
 export function relativeAssetPath(filePath: string, assetPath: string): string {
   const from = filePath.replaceAll("\\", "/").split("/").slice(0, -1);
   const to = assetPath.replaceAll("\\", "/").split("/");

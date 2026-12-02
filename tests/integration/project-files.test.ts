@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, rename, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, rename, symlink, writeFile } from "node:fs/promises";
 import type * as FileSystem from "node:fs/promises";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -99,6 +99,22 @@ describe("Project Manager and file service", () => {
     expect((await backend.files.readText(project.id, "archive/chapters/nested/appendix.tex")).content).toBe("appendix");
     await expect(backend.files.renameEntry(project.id, "archive/chapters", "archive/chapters/nested/inside"))
       .rejects.toMatchObject({ code: "INVALID_MOVE_TARGET" });
+  });
+
+  it("renames and removes directory links without changing their target", async () => {
+    const folder = resolve(backend.root, "linked-project");
+    const target = resolve(folder, "chapters");
+    await mkdir(target, { recursive: true });
+    await writeFile(resolve(target, "keep.tex"), "Original chapter", "utf8");
+    await symlink(target, resolve(folder, "linked"), process.platform === "win32" ? "junction" : "dir");
+    const project = await backend.projects.registerExistingFolder(folder);
+
+    await backend.files.renameEntry(project.id, "linked", "renamed-link");
+    expect((await lstat(resolve(folder, "renamed-link"))).isSymbolicLink()).toBe(true);
+    expect(await readFile(resolve(target, "keep.tex"), "utf8")).toBe("Original chapter");
+    await backend.files.removeEntry(project.id, "renamed-link");
+    await expect(lstat(resolve(folder, "renamed-link"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(resolve(target, "keep.tex"), "utf8")).toBe("Original chapter");
   });
 
   it("creates, copies, imports, and sets the main TeX file through file operations", async () => {

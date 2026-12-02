@@ -9,6 +9,7 @@ import type { InstallationState, InstalledComponent, RemoveUserDataOptions } fro
 import type { ToolchainInstallStatus, ToolchainInstallSelection } from "./toolchain-install.js" with { "resolution-mode": "import" };
 import type { ProjectPdfDocument } from "./index.js" with { "resolution-mode": "import" };
 import type { RelationAPI, RelationEvent } from "./relations.js" with { "resolution-mode": "import" };
+import type { CreateProjectAnnotationInput, ProjectAnnotation } from "./annotations.js" with { "resolution-mode": "import" };
 
 /** A request descriptor owns its wire name, arguments and resolved result. */
 export interface InvokeEndpoint<F> {
@@ -25,6 +26,12 @@ export interface ProjectDirectorySize { bytes: number; fileCount: number; partia
 
 /** Desktop transport contract. Existing public method and wire names remain stable. */
 export const desktopInvoke = {
+  annotations: {
+    list: invoke<(projectId: string) => Promise<ProjectAnnotation[]>>("annotations:list"),
+    create: invoke<(projectId: string, input: CreateProjectAnnotationInput) => Promise<ProjectAnnotation>>("annotations:create"),
+    update: invoke<(projectId: string, id: string, text: string) => Promise<ProjectAnnotation>>("annotations:update"),
+    remove: invoke<(projectId: string, id: string) => Promise<void>>("annotations:remove"),
+  },
   capabilities: {
     operations: invoke<(ids: string[]) => Promise<AIOperationReport[]>>("capabilities:operations"),
     undo: invoke<(operationId: string, projectId?: string) => Promise<unknown>>("capabilities:undo"),

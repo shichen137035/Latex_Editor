@@ -9,9 +9,79 @@ import type { CodexAppServer } from "../../apps/desktop/src/main/ai/codex-app-se
 import type { CopilotChatService } from "../../apps/desktop/src/main/ai/copilot-chat.js";
 import { createWorkspaceBlockApi } from "../../apps/desktop/src/main/ai/workspace-block-api.js";
 import { mergeConversation, newestConversation } from "../../apps/desktop/src/renderer/ai/conversationState.js";
+import { NodeProjectFileService } from "@latex-editor/filesystem-node";
+import { prepareAISendContext } from "../../apps/desktop/src/main/ai/send-context.js";
 
 const roots: string[] = [];
 for (const mode of ["chat", "codex"] as const) {
+  it(`${mode} injects its project foundation once per native session and refreshes changed skill metadata once`, async () => {
+    const f = await fixture(mode);
+    const prompts = () => mode === "codex" ? f.codexMock.startTurn.mock.calls.map(([input]) => input.prompt) : (f.session.send.mock.calls as unknown as Array<[{ prompt: string }]>).map(([input]) => input.prompt);
+    const finish = async () => { f.finish(); await vi.waitFor(() => expect(f.service.busy).toBe(false)); };
+    try {
+      await f.service.saveSkill({ name: "test-workflow", content: "---\nname: test-workflow\ndescription: WORKFLOW_DESCRIPTION_ONE\n---\nPRIVATE_WORKFLOW_BODY", create: true });
+      await f.send("First");
+      expect(prompts()[0]).toContain("WORKFLOW_DESCRIPTION_ONE");
+      expect(prompts()[0]).not.toContain("PRIVATE_WORKFLOW_BODY");
+      await finish();
+      await f.send("Second");
+      expect(prompts()[1]).not.toContain("WORKFLOW_DESCRIPTION_ONE");
+      expect(prompts()[1]).not.toContain("project writing assistant");
+      expect(prompts()[1]).toContain("Working copy refreshed");
+      expect(prompts()[1]).toContain("Second");
+      await finish();
+      await f.service.saveSkill({ name: "test-workflow", content: "---\nname: test-workflow\ndescription: WORKFLOW_DESCRIPTION_TWO\n---\nPRIVATE_WORKFLOW_BODY" });
+      await f.send("Third");
+      expect(prompts()[2]).toContain("WORKFLOW_DESCRIPTION_TWO");
+      expect(prompts()[2]).not.toContain("Restored conversation history");
+      await finish();
+      await f.send("Fourth");
+      expect(prompts()[3]).not.toContain("WORKFLOW_DESCRIPTION_TWO");
+      await finish();
+    } finally { await f.service.dispose(); }
+  });
+
+  it(`${mode} preserves project prompt deduplication when reopening local history`, async () => {
+    const f = await fixture(mode);
+    try {
+      await f.send("First"); f.finish();
+      await vi.waitFor(() => expect(f.service.busy).toBe(false));
+    } finally { await f.service.dispose(); }
+    const reopened = await fixture(mode, undefined, f.root);
+    try {
+      await reopened.service.send({ conversationId: f.conversation.id, content: "Continue", snapshot: [{ path: "main.tex", content: "\\begin{document}Current source.\\end{document}" }] });
+      const prompt = mode === "codex" ? reopened.codexMock.startTurn.mock.calls[0]![0].prompt : (reopened.session.send.mock.calls as unknown as Array<[{ prompt: string }]>)[0]![0].prompt;
+      expect(prompt).not.toContain("project writing assistant");
+      expect(prompt).not.toContain("Restored conversation history");
+      expect(prompt).toContain("Working copy refreshed");
+      expect(prompt).toContain("Continue");
+      reopened.finish(); await vi.waitFor(() => expect(reopened.service.busy).toBe(false));
+    } finally { await reopened.service.dispose(); }
+  });
+
+  it(`${mode} starts with legacy template text omitted and queries source from its local copy`, async () => {
+    let files!: NodeProjectFileService;
+    const f = await fixture(mode, (projectId, overrides) => prepareAISendContext(files, projectId, overrides));
+    try {
+      const projectRoot = join(f.root, "project");
+      await mkdir(join(projectRoot, "templates/IEEEtran/bibtex"), { recursive: true });
+      const badPath = "templates/IEEEtran/bibtex/changelog.txt", bytes = Buffer.from([0x63, 0x61, 0x66, 0xe9]);
+      await writeFile(join(projectRoot, badPath), bytes);
+      const source = "\\begin{document}PRIVATE_SOURCE_CONTENT\\end{document}";
+      await writeFile(join(projectRoot, "main.tex"), source);
+      files = new NodeProjectFileService({ getProject: () => ({ id: "project", name: "Test", canonicalPath: projectRoot, writable: true, missing: false, createdAt: "", registeredAt: "" }), touchEditedAt: () => {} });
+      await f.send("Review the article");
+      const sent = mode === "codex" ? f.codexMock.startTurn.mock.calls[0]![0] : (f.session.send.mock.calls as unknown as Array<[{ prompt: string }]>)[0]![0];
+      expect(sent.prompt).toContain(badPath);
+      expect(sent.prompt).toContain("non-UTF-8");
+      expect(sent.prompt).not.toContain("PRIVATE_SOURCE_CONTENT");
+      expect(await readFile(join(f.workspace(), "main.tex"), "utf8")).toBe(source);
+      await expect(readFile(join(f.workspace(), badPath))).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(join(projectRoot, badPath))).toEqual(bytes);
+      f.finish(); await vi.waitFor(() => expect(f.message().status).toBe("complete"));
+      expect(f.service.snapshot("project").changeSets).toHaveLength(0);
+    } finally { await f.service.dispose(); }
+  });
   it(`${mode} accumulates reply token usage without duplicate counts or previous-turn totals`, async () => {
     const f = await fixture(mode);
     let disposed = false;
@@ -49,6 +119,27 @@ it("refreshes a memoized reply when usage arrives without text changes", () => {
   const current: AIConversation = { id: "chat", title: "Test", mode: "chat", createdAt: 1, updatedAt: 1, revision: 1, messages: [{ id: "reply", role: "assistant", content: "Answer", createdAt: 1 }] };
   const incoming = { ...current, revision: 2, messages: [{ ...current.messages[0]!, tokenUsage: { inputTokens: 1000, outputTokens: 200, totalTokens: 1200 } }] };
   expect(mergeConversation(current, incoming).messages[0]?.tokenUsage?.totalTokens).toBe(1200);
+});
+
+it("does not restart working-copy polling when Codex completes before its start response arrives", async () => {
+  const f = await fixture("codex");
+  const intervals = vi.spyOn(globalThis, "setInterval");
+  f.codexMock.startTurn.mockImplementationOnce(async input => {
+    input.onThreadReady?.("thread");
+    f.emit("turn/completed", { turn: { id: "fast-turn", status: "completed" } });
+    await vi.waitFor(() => expect(f.updates.at(-1)?.messages.at(-1)?.status).toBe("complete"));
+    return { threadId: "thread", turnId: "fast-turn" };
+  });
+  try {
+    await f.send();
+    expect(f.message().status).toBe("complete");
+    expect(f.service.busy).toBe(false);
+    expect(intervals).not.toHaveBeenCalled();
+  } finally {
+    await f.service.dispose();
+    for (const result of intervals.mock.results) if (result.type === "return") clearInterval(result.value);
+    intervals.mockRestore();
+  }
 });
 afterEach(async () => { vi.useRealTimers(); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 async function fixture(mode: "chat" | "codex", prepareContext?: ConstructorParameters<typeof AIWorkspaceService>[0]["prepareContext"], existingRoot?: string) {
@@ -253,6 +344,22 @@ it.each(["chat", "codex"] as const)("publishes change-collection failure and cle
   expect(f.message().content).toContain("Could not collect proposed changes");
   await f.service.dispose();
 });
+
+for (const mode of ["chat", "codex"] as const) {
+  it.each(["invalid UTF-8", "oversized"] as const)(`${mode} refuses %s working-copy source without proposing a corrupt edit or deletion`, async kind => {
+    const f = await fixture(mode);
+    try {
+      await f.service.send({ conversationId: f.conversation.id, content: "Edit", permissionMode: "ask", snapshot: [{ path: "main.tex", content: "\\begin{document}Original.\\end{document}" }] });
+      await writeFile(join(f.workspace(), "main.tex"), kind === "invalid UTF-8" ? Buffer.from([0x63, 0x61, 0x66, 0xe9]) : Buffer.alloc(2 * 1024 * 1024 + 1, 0x61));
+      f.finish();
+      await vi.waitFor(() => expect(f.updates.at(-1)?.messages.at(-1)?.status).toBe("error"));
+      expect(f.message().content).toContain("main.tex");
+      expect(f.message().content).toContain(kind === "invalid UTF-8" ? "not valid UTF-8" : "exceeds");
+      expect(f.service.snapshot("project").changeSets).toHaveLength(0);
+      expect(f.service.snapshot("project").conversations[0]!.activeTaskId).toBeUndefined();
+    } finally { await f.service.dispose(); }
+  });
+}
 
 it.each(["chat", "codex"] as const)("reports %s disconnection after partial output instead of leaving a spinner", async mode => {
   const f = await fixture(mode); await f.send();

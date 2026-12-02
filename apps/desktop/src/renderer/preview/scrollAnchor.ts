@@ -25,7 +25,12 @@ export function restorePreviewScrollAnchor(root: HTMLElement, anchor?: PreviewSc
     : Array.from(root.querySelectorAll<HTMLElement>("[data-virtual-node-id]")).find(row => row.dataset.virtualNodeId === anchor.id);
   if (!element) return 0;
   const bounds = root.getBoundingClientRect();
-  const expectedTop = anchor.top - (root.scrollTop - anchor.scrollTop);
+  const maximumScrollTop = Math.max(0, root.scrollHeight - root.clientHeight);
+  // Shrinking virtual spacers can clamp scrollTop to the new document end.
+  // That automatic clamp is already compensating the removed height, so it
+  // must not be preserved as an additional upward user scroll.
+  const clampedAtEnd = anchor.scrollTop > maximumScrollTop && Math.abs(root.scrollTop - maximumScrollTop) < 1;
+  const expectedTop = anchor.top - (clampedAtEnd ? 0 : root.scrollTop - anchor.scrollTop);
   // An explicit long jump should establish a new anchor, not preserve an offscreen one.
   if (expectedTop + anchor.height < -root.clientHeight || expectedTop > root.clientHeight * 2) return 0;
   const delta = element.getBoundingClientRect().top - bounds.top - expectedTop;

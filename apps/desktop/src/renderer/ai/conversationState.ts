@@ -21,7 +21,11 @@ export function reuseConversationMessages(current: AIConversation | undefined, i
   const previous = new Map(current.messages.map(message => [message.id, message]));
   const messages = incoming.messages.map(message => {
     const existing = previous.get(message.id);
-    return existing && sameMessage(existing, message) ? existing : message;
+    if (!existing) return message;
+    if (sameMessage(existing, message)) return existing;
+    // An active reply can gain text while keeping the same configuration reports.
+    // Preserve their identity so token events do not re-query the operation journal.
+    return existing.operations && sameValue(existing.operations, message.operations) ? { ...message, operations: existing.operations } : message;
   });
   if (messages.length === current.messages.length && messages.every((message, index) => message === current.messages[index])) return { ...incoming, messages: current.messages };
   return { ...incoming, messages };
@@ -36,7 +40,16 @@ function sameMessage(a: AIMessage, b: AIMessage): boolean {
     && a.status === b.status && a.activity === b.activity && a.completedAt === b.completedAt
     && a.tokenUsage?.inputTokens === b.tokenUsage?.inputTokens && a.tokenUsage?.outputTokens === b.tokenUsage?.outputTokens && a.tokenUsage?.totalTokens === b.tokenUsage?.totalTokens
     && a.tokenUsage?.cachedInputTokens === b.tokenUsage?.cachedInputTokens
-    && sameParts(a.reasoning, b.reasoning) && sameParts(a.responseParts, b.responseParts) && sameParts(a.attachments, b.attachments) && sameParts(a.operations, b.operations));
+    && sameParts(a.reasoning, b.reasoning) && sameParts(a.responseParts, b.responseParts) && sameParts(a.attachments, b.attachments) && sameValue(a.operations, b.operations));
+}
+
+/** Report values contain plain structured data cloned by IPC, including arrays. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+  const before = a as Record<string, unknown>, after = b as Record<string, unknown>;
+  const keys = Object.keys(before);
+  return keys.length === Object.keys(after).length && keys.every(key => Object.hasOwn(after, key) && sameValue(before[key], after[key]));
 }
 
 function sameParts<T extends object>(a: T[] | undefined, b: T[] | undefined): boolean {

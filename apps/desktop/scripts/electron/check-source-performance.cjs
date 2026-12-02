@@ -19,6 +19,8 @@ async function until(script) {
 async function run() {
   while (!BrowserWindow.getAllWindows().length) await delay(50);
   page = BrowserWindow.getAllWindows()[0];
+  // Measure editor work without the compositor throttling an inactive test window.
+  page.webContents.setBackgroundThrottling(false);
   await until('!!window.latexEditor && !!document.querySelector(".project-directory-v044")');
   const project = await evaluate(`window.latexEditor.projects.create({name:'source-performance',parentPath:${JSON.stringify(projects)}})`);
   const id = JSON.stringify(project.id);
@@ -28,8 +30,10 @@ async function run() {
   await evaluate(`window.latexEditor.files.write(${id},'main.tex',${JSON.stringify(source)})`);
   page.reload();
   await until('!!document.querySelector(".directory-project-row")');
+  const openingStarted = Date.now();
   await evaluate('document.querySelector(".directory-project-row").click()');
   await until('!!document.querySelector(".editor-surface .view-line")');
+  const sourceReadyMs = Date.now() - openingStarted;
   // Access the existing Monaco ref from React only inside this disposable test;
   // no application debug endpoint or exposed editor object is needed.
   await evaluate(`(() => {
@@ -42,6 +46,7 @@ async function run() {
     throw new Error('Missing source editor ref');
   })()`);
   await delay(1500);
+  const scrollStarted = Date.now();
   const profile = await evaluate(`(async () => {
     const editor=window.sourceTestEditor, model=editor.getModel();
     const getValue=model.getValue;
@@ -57,7 +62,7 @@ async function run() {
       return {wholeDocumentReads:reads,scrollTop:editor.getScrollTop(),lineCount:model.getLineCount(),renderedLines:document.querySelectorAll('.editor-surface .view-line').length,medianFrameMs:sorted[Math.floor(sorted.length/2)],p95FrameMs:sorted[Math.floor(sorted.length*.95)]};
     } finally { model.getValue=getValue; }
   })()`);
-  console.log('Long source scroll profile: ' + JSON.stringify(profile));
+  console.log('Long source scroll profile: ' + JSON.stringify({ ...profile, sourceReadyMs, scrollSampleMs: Date.now() - scrollStarted }));
   assert.ok(profile.lineCount >= 18000);
   assert.ok(profile.scrollTop >= 13000);
   assert.ok(profile.renderedLines < 300);

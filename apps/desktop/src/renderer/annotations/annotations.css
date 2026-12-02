@@ -1,0 +1,40 @@
+.annotation-panel { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; color: var(--color-text-primary); background: var(--color-bg-panel); }
+.annotation-panel-toolbar { display: flex; justify-content: flex-end; padding: 5px 8px; border-bottom: 1px solid var(--color-border); }
+.annotation-toolbar { display: flex; flex: 0 0 auto; align-items: center; gap: 3px; }
+.annotation-toolbar button { width: 27px; height: 27px; padding: 0; border-radius: 5px; color: var(--color-primary); font-size: 17px; }
+.annotation-panel button:focus-visible, .annotation-dialog button:focus-visible, .annotation-toolbar button:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.annotation-panel button:hover:not(:disabled), .annotation-toolbar button:hover:not(:disabled) { background: var(--color-bg-hover); }
+.annotation-panel button:disabled, .annotation-toolbar button:disabled, .annotation-dialog button:disabled { opacity: .45; cursor: default; }
+.annotation-list { min-width: 0; min-height: 0; overflow: auto; padding: 8px; }
+.annotation-card { margin-bottom: 8px; padding: 9px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-bg-panel); }
+.annotation-card-heading { display: flex; align-items: center; gap: 7px; min-width: 0; margin-bottom: 7px; }
+.annotation-kind { flex: 0 0 auto; color: var(--color-primary); font-size: 10px; font-weight: 650; }
+.annotation-card.suggestion .annotation-kind { color: var(--color-accent, var(--color-primary)); }
+.annotation-location { min-width: 0; overflow: hidden; padding: 2px 0; margin-left: auto; color: var(--color-text-muted); text-overflow: ellipsis; white-space: nowrap; text-align: right; font: inherit; font-size: 10px; }
+.annotation-excerpt { display: -webkit-box; width: 100%; overflow: hidden; padding: 7px 8px; border-left: 2px solid color-mix(in srgb, var(--color-primary) 55%, var(--color-border)); border-radius: 3px; color: var(--color-text-secondary); background: color-mix(in srgb, var(--color-primary) 5%, var(--color-bg-panel)); text-align: left; font: inherit; font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.annotation-text { margin: 8px 0; color: var(--color-text-primary); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.annotation-stale { margin: 7px 0; color: var(--color-warning, var(--color-text-secondary)); font-size: 10px; line-height: 1.45; }
+.annotation-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-top: 6px; border-top: 1px solid var(--color-border); }
+.annotation-card-actions button { min-height: 25px; padding: 3px 6px; border-radius: 5px; color: var(--color-text-secondary); font: inherit; font-size: 10px; }
+.annotation-card-actions .annotation-ask { color: var(--color-primary); margin-right: auto; }
+.annotation-card-actions .annotation-complete { color: var(--color-primary); }
+.annotation-card-actions .annotation-delete { color: var(--color-danger, var(--color-text-muted)); }
+.annotation-empty { margin: 12px 3px; color: var(--color-text-muted); font-size: 12px; line-height: 1.5; }
+.annotation-error { margin: 7px 9px; color: var(--color-danger, var(--color-text-primary)); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.annotation-dialog-backdrop { position: fixed; inset: 0; z-index: 160; display: grid; place-items: center; padding: 20px; background: color-mix(in srgb, var(--color-bg-app) 60%, transparent); backdrop-filter: blur(3px); }
+.annotation-dialog { width: min(560px, 100%); max-height: min(760px, calc(100vh - 40px)); overflow: auto; border: 1px solid var(--color-border); border-radius: 14px; color: var(--color-text-primary); background: var(--color-bg-panel); box-shadow: 0 20px 65px color-mix(in srgb, var(--color-text-primary) 18%, transparent); }
+.annotation-dialog > header { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 16px 19px; border-bottom: 1px solid var(--color-border); }
+.annotation-dialog h2 { margin: 0; font-size: 19px; font-weight: 650; }
+.annotation-dialog > header button { width: 28px; height: 28px; border-radius: 6px; color: var(--color-text-muted); background: var(--color-bg-hover); font-size: 21px; }
+.annotation-dialog form { padding: 16px 19px 18px; }
+.annotation-dialog-location { overflow: hidden; color: var(--color-text-muted); text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.annotation-dialog-quote { max-height: 100px; overflow: auto; margin: 8px 0 15px; padding: 8px 10px; border-left: 2px solid var(--color-primary); border-radius: 4px; color: var(--color-text-secondary); background: var(--color-bg-hover); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.annotation-type-field { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; color: var(--color-text-secondary); font-size: 12px; }
+.annotation-type-field select { min-width: 150px; padding: 6px 9px; border: 1px solid var(--color-border); border-radius: 6px; color: var(--color-text-primary); background: var(--color-bg-panel); font: inherit; }
+.annotation-text-label { display: block; margin-bottom: 7px; color: var(--color-text-secondary); font-size: 12px; }
+.annotation-dialog textarea { display: block; width: 100%; min-height: 140px; max-height: 45vh; resize: vertical; padding: 10px 11px; border: 1px solid var(--color-border); border-radius: 8px; outline: none; color: var(--color-text-primary); background: var(--color-bg-panel); font: inherit; font-size: 13px; line-height: 1.5; }
+.annotation-dialog textarea:focus, .annotation-type-field select:focus-visible { border-color: var(--color-primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-primary) 13%, transparent); }
+.annotation-dialog textarea::placeholder { color: var(--color-text-muted); }
+.annotation-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.annotation-dialog footer button { min-height: 33px; padding: 6px 14px; border: 1px solid var(--color-border); border-radius: 7px; color: var(--color-text-secondary); background: var(--color-bg-hover); font: inherit; font-size: 12px; }
+.annotation-dialog footer .annotation-save { border-color: var(--color-primary); color: var(--color-bg-panel); background: var(--color-primary); }

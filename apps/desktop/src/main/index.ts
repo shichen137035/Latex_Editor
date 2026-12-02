@@ -45,6 +45,7 @@ import { installRendererSecurity, resolveRendererTarget } from "./renderer-secur
 import { translateNative } from "./i18n.js";
 import { readAppInfo } from "./app-info.js";
 import { projectDirectorySize } from "./project-directory-size.js";
+import { ProjectAnnotationService } from "./project-annotations.js";
 
 let context: DesktopContext | undefined;
 let settings: SettingsRepository;
@@ -96,6 +97,7 @@ async function createContext(): Promise<DesktopContext> {
   // Resource loading is completed before the first project action is accepted.
   await resources.reload();
   const files = new NodeProjectFileService(projects);
+  const annotations = new ProjectAnnotationService({ getProject: id => projects.getProject(id), files });
   const companionSkills = new CompanionSkillRepository(resolve(resourceRoot, "ai", "companion"), join(app.getPath("userData"), "ai", "companion"));
   settings = new SettingsRepository(app.getPath("userData"), async (id) => files.resolveFilePath(id, ".texweave/settings.json", false));
   await settings.initialize();
@@ -166,6 +168,7 @@ async function createContext(): Promise<DesktopContext> {
   });
   await companionChats.initialize();
   const aiWorkspaces = new AIWorkspaceService({
+    annotations,
     capabilities, capabilityMode: () => settings.global.aiPermissionMode ?? "auto",
     userDataPath: app.getPath("userData"),
     codex: ai,
@@ -203,7 +206,7 @@ async function createContext(): Promise<DesktopContext> {
     onUpdate: (kind, payload) => BrowserWindow.getAllWindows().forEach((window) => sendIpc(window.webContents, desktopEvents.toRenderer.aiUpdate, { kind, payload }))
   });
   await aiWorkspaces.initialize();
-  return { capabilities, companionChats, companionSkills, registry, projects, environment, files, compiler, resources, blockGraph, structure, relations, documents, styleResources, themes, spellcheck, installation, images, references, ai, copilot, aiWorkspaces, history };
+  return { annotations, capabilities, companionChats, companionSkills, registry, projects, environment, files, compiler, resources, blockGraph, structure, relations, documents, styleResources, themes, spellcheck, installation, images, references, ai, copilot, aiWorkspaces, history };
 }
 
 function requireContext(): DesktopContext {
@@ -219,6 +222,10 @@ async function showUnsavedDialog(event: IpcMainInvokeEvent, labels: UnsavedDialo
 }
 
 function registerIpcHandlers(): void {
+  handleIpc(desktopInvoke.annotations.list, (_event, projectId) => requireContext().annotations.list(projectId));
+  handleIpc(desktopInvoke.annotations.create, (_event, projectId, input) => requireContext().annotations.create(projectId, input));
+  handleIpc(desktopInvoke.annotations.update, (_event, projectId, id, text) => requireContext().annotations.update(projectId, id, text));
+  handleIpc(desktopInvoke.annotations.remove, (_event, projectId, id) => requireContext().annotations.remove(projectId, id));
   handleIpc(desktopInvoke.capabilities.status, async () => requireContext().capabilities.registry.status());
   handleIpc(desktopInvoke.capabilities.operations, async (_event, ids) => requireContext().capabilities.operationReports(ids));
   handleIpc(desktopInvoke.capabilities.undo, (_event, id, projectId) => requireContext().capabilities.undo(id, projectId));
@@ -680,7 +687,10 @@ function registerIpcHandlers(): void {
   });
   handleIpc(desktopInvoke.files.rename, async (_event, projectId, fromRelativePath, toRelativePath) => {
     if (context === undefined) throw new Error(nativeText("native.contextNotReady"));
-    return context.documents.mutateEntries(projectId, [fromRelativePath, toRelativePath], () => requireContext().files.renameEntry(projectId, fromRelativePath, toRelativePath));
+    const current = context;
+    return current.documents.mutateEntries(projectId, [fromRelativePath, toRelativePath], () => current.annotations.renameSource(projectId, fromRelativePath, toRelativePath,
+      () => current.files.renameEntry(projectId, fromRelativePath, toRelativePath),
+      () => current.files.renameEntry(projectId, toRelativePath, fromRelativePath)));
   });
   handleIpc(desktopInvoke.files.copy, async (_event, projectId, fromRelativePath, toRelativePath) => {
     if (context === undefined) throw new Error(nativeText("native.contextNotReady"));

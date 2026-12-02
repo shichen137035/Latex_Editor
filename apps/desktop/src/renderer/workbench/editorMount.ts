@@ -16,6 +16,7 @@ import { t } from "../i18n/index.js";
 import type { DocumentSelection } from "../custom-blocks/selection.js";
 import type { IndexedDocument } from "../completion/ProjectIndex.js";
 import { SourceModelContentGuard } from "../editor/SourceModelContentGuard.js";
+import { sourceOffsetAtLine } from "./layout.js";
 
 export interface SourceMathPreview { source: string; displayMode: boolean; anchor: DOMRect; kind: "source-cursor" | "source-hover" }
 
@@ -51,6 +52,7 @@ interface WorkbenchEditorMountOptions {
   getOpenDocuments(): IndexedDocument[];
   resolveReference(path: string, label: string): ReferenceTarget | undefined;
   onReferenceJump(jump: NonNullable<ReturnType<typeof sourceReferenceAtOffset>>): void;
+  onAddAnnotation?(selection: DocumentSelection): void;
   setDetectedSpellLanguage: Dispatch<SetStateAction<string>>;
   setSpellContextMenu: Dispatch<SetStateAction<SpellContextRequest | undefined>>;
 }
@@ -84,6 +86,18 @@ export function createWorkbenchEditorMount(options: WorkbenchEditorMountOptions)
     let pendingMathKind: SourceMathPreview["kind"] | undefined;
     let activeMath: { source: string; displayMode: boolean; kind: SourceMathPreview["kind"]; start: number; end: number } | undefined;
     const contentGuard = new SourceModelContentGuard();
+    const annotationAction = project.writable && options.onAddAnnotation ? editor.addAction({
+      id: "texweave.addAnnotation", label: t("annotations.addAnnotation"), precondition: "editorHasSelection",
+      contextMenuGroupId: "navigation", contextMenuOrder: 0.46,
+      run: () => {
+        const fileId = activePathRef.current;
+        const model = editor.getModel(), selection = editor.getSelection();
+        const source = activeContentRef.current;
+        if (!fileId || fileId !== sourceModelPath.current || !model || !selection || selection.isEmpty() || !contentGuard.matches(model, source)) return;
+        const from = selection.getStartPosition(), to = selection.getEndPosition();
+        options.onAddAnnotation?.({ fileId, origin: "source", start: sourceOffsetAtLine(source, from.lineNumber, from.column), end: sourceOffsetAtLine(source, to.lineNumber, to.column) });
+      }
+    }) : undefined;
     let scrollFrame = 0;
     const cancelPendingMath = (kind?: SourceMathPreview["kind"]) => {
       if (kind && pendingMathKind !== kind) return;
@@ -280,7 +294,7 @@ export function createWorkbenchEditorMount(options: WorkbenchEditorMountOptions)
     const initialPosition = editor.getPosition();
     if (initialPosition) updateCursorMath(initialPosition);
     const contextActions = installEditorContextActions(editor, (line, column) => { if (activePathRef.current) void forwardSyncToPdf(activePathRef.current, line, column); }, () => activePathRef.current);
-    referenceMouseListener.current = { dispose: () => { cancelAnimationFrame(scrollFrame); if (mathTimer !== undefined) window.clearTimeout(mathTimer); if (hoverExitTimer !== undefined) window.clearTimeout(hoverExitTimer); activeMath = undefined; mathPopoverInteracting.current = false; mathPopoverInteractionChangeRef.current = () => undefined; if (clearHoverMathPreviewRef.current === clearHoverMathPreview) clearHoverMathPreviewRef.current = () => undefined; blockAction.dispose(); contextActions.dispose(); symbolPairingListener.current?.dispose(); symbolPairingListener.current = null; cursorListener.dispose(); selectionListener.dispose(); contentListener.dispose(); modelListener.dispose(); scrollListener.dispose(); layoutListener.dispose(); blurListener.dispose(); mouseDown.dispose(); mouseMove.dispose(); mouseLeave.dispose(); window.removeEventListener("keydown", modifierChange); window.removeEventListener("keyup", modifierChange); setReferenceCursor(false); setSourceMathPreview(undefined); } };
+    referenceMouseListener.current = { dispose: () => { cancelAnimationFrame(scrollFrame); if (mathTimer !== undefined) window.clearTimeout(mathTimer); if (hoverExitTimer !== undefined) window.clearTimeout(hoverExitTimer); activeMath = undefined; mathPopoverInteracting.current = false; mathPopoverInteractionChangeRef.current = () => undefined; if (clearHoverMathPreviewRef.current === clearHoverMathPreview) clearHoverMathPreviewRef.current = () => undefined; blockAction.dispose(); annotationAction?.dispose(); contextActions.dispose(); symbolPairingListener.current?.dispose(); symbolPairingListener.current = null; cursorListener.dispose(); selectionListener.dispose(); contentListener.dispose(); modelListener.dispose(); scrollListener.dispose(); layoutListener.dispose(); blurListener.dispose(); mouseDown.dispose(); mouseMove.dispose(); mouseLeave.dispose(); window.removeEventListener("keydown", modifierChange); window.removeEventListener("keyup", modifierChange); setReferenceCursor(false); setSourceMathPreview(undefined); } };
     if (api) {
       completionController.current = new CompletionController({ monaco, api, projectId: project.id, getModel: () => editor.getModel(), getOpenDocuments: options.getOpenDocuments, getTree: () => treeRef.current, getCurrentPath: () => activePathRef.current, getEnvironments: () => environmentsRef.current, isDocumentWordCompletionEnabled: () => store.get("documentWordCompletion") });
       spellCheckController.current = new SpellCheckController({ editor, api, getCurrentPath: () => activePathRef.current, getMode: () => store.get("spellCheckMode"), getManualLanguage: () => store.get("spellCheckLanguage"), onDetectedLanguage: setDetectedSpellLanguage, onContextMenu: setSpellContextMenu });

@@ -41,7 +41,7 @@ export function useEditorStateEffects(options: EditorStateEffectsOptions): void 
     const applyWhenReady = () => {
       const editor = options.editorRef.current;
       const model = editor?.getModel();
-      if (!editor || !editor.getDomNode()?.isConnected || !model || !contentGuard.current.matches(model, options.activeTab!.content)) {
+      if (!editor || !editor.getDomNode()?.isConnected || !model || !contentGuard.current.matches(model, options.activeTab!.content) || !prepareSourceEditorLayout(editor)) {
         if (attempts++ < 20) frame = requestAnimationFrame(applyWhenReady);
         return;
       }
@@ -55,7 +55,7 @@ export function useEditorStateEffects(options: EditorStateEffectsOptions): void 
         const safeLine = Math.min(Math.max(1, position.lineNumber), model.getLineCount());
         const safePosition = { lineNumber: safeLine, column: Math.min(Math.max(1, position.column), model.getLineMaxColumn(safeLine)) };
         editor.setPosition(safePosition);
-        if (request || visualAnchor) editor.revealPositionInCenter(safePosition);
+        if (request || visualAnchor) editor.revealPositionInCenter(safePosition, 1 /* ScrollType.Immediate */);
         else if (remembered) editor.setScrollTop(remembered.scrollTop);
         if (request || visualAnchor) editor.focus();
       } else {
@@ -92,4 +92,16 @@ export function useEditorStateEffects(options: EditorStateEffectsOptions): void 
       };
     }));
   }, [options.searchResponse, options.activeSearchResult, options.activePath, options.activeTab?.content, options.editorMountVersion]);
+}
+
+/** Monaco initially measures its hidden React host as 5px wide. Revealing a
+ * wrapped line before measuring the visible host can leave the viewport at
+ * the document's end even though the cursor is at the requested position. */
+export function prepareSourceEditorLayout(editor: Pick<Parameters<OnMount>[0], "getContainerDomNode" | "getLayoutInfo" | "layout">): boolean {
+  const host = editor.getContainerDomNode();
+  const width = host.clientWidth, height = host.clientHeight;
+  if (width <= 0 || height <= 0) return false;
+  const layout = editor.getLayoutInfo();
+  if (layout.width !== width || layout.height !== height || layout.contentWidth <= 0) editor.layout({ width, height });
+  return editor.getLayoutInfo().contentWidth > 0;
 }

@@ -20,6 +20,8 @@ import { readAIDraft, writeAIDraft } from "./draftStorage.js";
 const AI_LONG_INPUT_THRESHOLD = 12_000;
 const EMPTY_MESSAGES: AIMessage[] = [];
 
+export type AIDraftRequest = { text: string };
+
 type Props = {
   projectId: string;
   projectRoot: string;
@@ -28,6 +30,8 @@ type Props = {
   currentFile?: string;
   currentFileContent?: string;
   selectedText?: string;
+  draftRequest?: AIDraftRequest | undefined;
+  onDraftRequestHandled?(request: AIDraftRequest): void;
   onApplyChanges(changes: AIChangeSet, hunkIds: string[]): Promise<AIApplyResult>;
   onUndoChanges(changes: AIChangeSet, hunkIds: string[]): Promise<void>;
   onViewChanges(changes: AIChangeSet, path: string): void;
@@ -55,6 +59,8 @@ export function AIView(props: Props) {
   const [initialDraft] = useState(() => readAIDraft(props.projectId));
   const draftProjectIdRef = useRef(props.projectId);
   const draftRef = useRef(initialDraft);
+  const draftMounted = useRef(false);
+  const handledDraftRequest = useRef<AIDraftRequest | undefined>(undefined);
   const [draftSummary, setDraftSummary] = useState(() => summarizeDraft(initialDraft));
   const draftSummaryRef = useRef(draftSummary);
   const [editingMessageId, setEditingMessageId] = useState<string>();
@@ -229,6 +235,17 @@ export function AIView(props: Props) {
     setDraft(readAIDraft(props.projectId));
   }, [props.projectId, setDraft]);
   useEffect(() => {
+    const request = props.draftRequest;
+    if (!request || handledDraftRequest.current === request) return;
+    handledDraftRequest.current = request;
+    const current = draftRef.current.trimEnd();
+    if (!current.includes(request.text)) setDraft(current ? `${current}\n\n${request.text}` : request.text);
+    setIncludeSelection(false);
+    composerRef.current?.focus({ preventScroll: true });
+    props.onDraftRequestHandled?.(request);
+  }, [props.draftRequest, props.onDraftRequestHandled, setDraft]);
+  useEffect(() => {
+    draftMounted.current = true;
     const flushDraft = () => {
       if (draftPersistenceTimer.current !== undefined) window.clearTimeout(draftPersistenceTimer.current);
       draftPersistenceTimer.current = undefined;
@@ -236,6 +253,7 @@ export function AIView(props: Props) {
     };
     window.addEventListener("pagehide", flushDraft);
     return () => {
+      draftMounted.current = false;
       window.removeEventListener("pagehide", flushDraft);
       flushDraft();
     };
@@ -364,7 +382,7 @@ export function AIView(props: Props) {
           return { ...current, conversations: [newest, ...current.conversations.filter((item) => item.id !== started.conversation.id)] };
         });
       } else { activeTaskIdRef.current = undefined; setTaskId(undefined); setCanceling(false); }
-      setDraft("");
+      if (draftMounted.current && draftProjectIdRef.current === props.projectId && draftRef.current === draft) setDraft("");
       if (attachmentPayload) attachmentDraft?.sent(attachmentPayload);
       longDraftFileRef.current = undefined;
     } catch (reason) { if (!wasRunning) { activeTaskIdRef.current = undefined; setTaskId(undefined); setCanceling(false); } setError(messageOf(reason)); }

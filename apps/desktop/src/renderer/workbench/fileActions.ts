@@ -36,6 +36,7 @@ interface WorkbenchFileActionsOptions {
   setNameRequest: Dispatch<SetStateAction<EntryNameRequest | undefined>>;
   setDeleteRequest: Dispatch<SetStateAction<DeleteEntryRequest | undefined>>;
   refreshTree(): Promise<ProjectTreeNode[] | undefined>;
+  reloadAnnotations(): Promise<void>;
   openFile(path: string): Promise<void>;
   onSwitch(project: Project): void;
 }
@@ -46,6 +47,7 @@ export function createWorkbenchFileActions(options: WorkbenchFileActionsOptions)
   });
 
   const updateMovedEntryReferences = async (from: string, to: string) => {
+    void options.reloadAnnotations();
     options.navigationHistory.current.clear();
     const movedPath = (path: string) => path === from || path.startsWith(`${from}/`) ? to + path.slice(from.length) : path;
     options.editHistory.current.renameFile(from, to);

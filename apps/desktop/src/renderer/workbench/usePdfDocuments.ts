@@ -61,7 +61,7 @@ export function usePdfDocuments({ api, project, tree, activePath, follow }: {
     setPdfTarget(undefined);
     if (!api || !selected?.available) { setPdfDataUrl(undefined); return; }
     void api.files.readPdf(project.id, selected.pdfFile).then(data => {
-      if (sequence === readSequence.current) setPdfDataUrl(data);
+      if (sequence === readSequence.current) { readSequence.current++; setPdfDataUrl(data); }
     }).catch(() => { if (sequence === readSequence.current) setPdfDataUrl(undefined); });
     return () => { readSequence.current++; };
   }, [api, project.id, selected?.id, selected?.pdfFile, selected?.available, reload, pdfOrigin]);
@@ -92,7 +92,7 @@ export function usePdfDocuments({ api, project, tree, activePath, follow }: {
     return true;
   };
   return {
-    documents, selectedId, selectPdf, pdfDataUrl, setPdfDataUrl, pdfOrigin, pdfOriginRef, pdfViewState, pdfTarget, setPdfTarget,
+    documents, selectedId, selectPdf, pdfDataUrl, setPdfDataUrl, pdfOrigin, pdfOriginRef, pdfRevisionRef: readSequence, pdfViewState, pdfTarget, setPdfTarget,
     pdfSourceFile: selected?.sourceFile ?? selected?.pdfFile ?? selectedId,
     pdfFile: pdfOrigin === "ai-workspace" ? undefined : selected?.syncFile ?? (selected?.available ? selected.pdfFile : undefined),
     sourceTarget, adopt, recordResults, openPdfLink, pdfLinkDestination,

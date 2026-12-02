@@ -1,25 +1,23 @@
 ---
 name: companion-themes
-description: Create, customize, and switch TeXWeave color themes, including light/dark palettes and adaptive block and command colors.
+description: Create or switch TeXWeave interface themes and tune adaptive block and command colors.
 ---
 
 # Companion Themes
 
-Use this workflow for application appearance. Project LaTeX styles and document typography belong to project-writing workflows.
+## Choose, create, or activate a theme
 
-## Discover and configure
+- Find an existing theme with `themes.list` and switch using its ID in `settings.theme.set`. Use `settings.theme.get` to check the current selection.
+- To customize a user theme, use `themes.read` for its CSS. Keep unrelated rules and save a named copy with `themes.create`. Built-in themes expose metadata. Use the token recipe below to create a derivative.
+- Creation saves a new theme. If the user also requests activation, plan a separate global `settings.theme.set` with the new ID. Follow the current approval mode. Verify the saved CSS or active setting as applicable. Activation supports Undo. The Theme manager can remove unused custom themes.
 
-Discover theme capabilities through the registry and inspect their current schemas; do not preload unrelated settings or skill bodies. The supported operations are `themes.list`, `themes.read`, `themes.create`, and `settings.theme.get/set`. Reads use the read gateway; writes require a plan and execution through the operation gateway. These descriptors also feed native tool search. Do not invoke renderer facade methods as model tools or write application files through a shell.
+Report the theme name, ID, and whether it is active. Claim a visual check only after inspecting the rendered interface. If the required action is unavailable, direct the user to Settings → Appearance → Theme.
 
-Read the current global theme and search the theme catalog. For switching to an existing theme, use its exact returned id with `settings.theme.set`; no CSS read is necessary. For modifying a user theme, read only that theme's CSS and create a named derivative, preserving unrelated rules. Built-in themes return metadata with `css=null`, because their CSS is compiled into the app; use the token recipe below instead of guessing a source file path.
+## Write local CSS
 
-Creation returns a new id and does not activate or overwrite anything. If the user asks to create and use a theme, create it, then plan and execute the global theme setting with that returned id. A request to create/save alone does not imply activation. Follow the configured approval mode; do not add a separate confirmation for an already authorized change. Verify saved CSS through `themes.read` or the operation's verification action, and read back the active setting after activation. These checks establish saved state, not a visual review. Report the theme name, id and whether it is active. Undo of activation uses the setting operation id; unused generated copies can be removed in the Theme manager. Do not describe creation as an undoable settings change.
+Use `:root` and set `color-scheme`. The app applies the CSS when the assigned theme ID is active. For dark themes, update surfaces and their text roles together, including toolbars, forms, and preview editors. Keep normal text contrast at least 4.5:1 and controls distinguishable. Prefer existing fonts and sizes. Use up to 256 KiB of local CSS, with no imports, URLs, external fonts, or scripts.
 
-## Author semantic CSS
-
-Use a `:root` rule. Do not scope to the display name or invent a custom theme id: creation assigns the id, and the runtime loads CSS only while that theme is active. Set `color-scheme` explicitly. Cover app, panel, toolbar, subdued and hover surfaces; primary, accent, link and text colors; borders, status and feedback. Prefer existing fonts and layout sizes. For a dark palette, replace all light surfaces and matching text roles together to avoid white patches in managers, forms and preview editors. Keep normal text contrast around 4.5:1 or better and interactive boundaries distinguishable.
-
-This compact light palette illustrates real tokens; adjust it to the requested style. For a dark theme, choose dark surface values, light text, and `color-scheme: dark`.
+Adapt these tokens to the requested palette.
 
 ```css
 :root {
@@ -60,6 +58,4 @@ This compact light palette illustrates real tokens; adjust it to the requested s
 }
 ```
 
-Blocks and commands derive colors from semantic seeds, surfaces, foreground and these adaptation parameters. Usually keep the adaptive mode and tune its parameters instead of assigning a separate palette to every environment. Existing user color profiles can override a theme's CSS adaptation parameters; do not silently reset those preferences to force an effect. Fixed environment role overrides remain available for an explicit request, but do not freeze all block colors by default.
-
-Use local CSS only: no imports, URLs, external fonts, scripts or application internals. Theme creation rejects external resources and accepts at most 256 KiB. If a required operation is unavailable, explain the limitation and direct the user to Settings → Appearance → Theme rather than claiming it ran.
+Tune the semantic parameters to adapt block and command colors across the theme. Preserve user color profiles, which can override these parameters. Use fixed role colors when explicitly requested.

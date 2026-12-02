@@ -1,13 +1,15 @@
 import { readFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import * as contract from "@latex-editor/contracts/desktop-ipc";
 import type { DesktopApi } from "@latex-editor/contracts/desktop-ipc";
-import { ProjectBlockGraphService, ProjectDocumentStructureService } from "@latex-editor/application";
+import { ProjectBlockGraphService, ProjectDocumentStructureService, type ProjectWorkingDocumentService } from "@latex-editor/application";
 import { AppError } from "@latex-editor/contracts";
 import ts from "typescript";
 import { handleIpc, withIpcMaintenance } from "../../apps/desktop/src/main/ipc.js";
 import { registerStructureIpc } from "../../apps/desktop/src/main/structure-ipc.js";
+import { registerWorkingDocumentIpc } from "../../apps/desktop/src/main/working-document-ipc.js";
 
 const electron = vi.hoisted(() => ({ handle: vi.fn(), on: vi.fn() }));
 vi.mock("electron", () => ({ ipcMain: electron }));
@@ -167,4 +169,51 @@ describe("desktop IPC contract and adapters", () => {
     const handler = electron.handle.mock.calls[0]![1];
     await expect(handler({}, "project")).rejects.toBe(failure);
   });
+
+  it("releases a reloaded renderer's documents before accepting its replacement session", async () => {
+    electron.handle.mockClear();
+    let finishClose!: () => void;
+    const closed = new Promise<void>(resolve => { finishClose = resolve; });
+    const service = { sync: vi.fn(async () => ({ revision: 1 })), close: vi.fn(async () => closed) };
+    registerWorkingDocumentIpc(() => service as unknown as ProjectWorkingDocumentService);
+    const handlers = new Map(electron.handle.mock.calls.map(([channel, handler]) => [channel, handler]));
+    const sync = handlers.get(contract.desktopInvoke.documents.sync.channel)!;
+    const sender = Object.assign(new EventEmitter(), { id: 1 });
+    const input = { sessionId: "old-session", revision: 1, files: [] };
+    await sync({ sender }, "project", input);
+    sender.emit("did-navigate-in-page", {}, "file:///editor#changed", true);
+    sender.emit("did-frame-navigate", {}, "file:///iframe", 200, "OK", false);
+    await expect(sync({ sender }, "project", { ...input, sessionId: "another-session" })).rejects.toThrow("another document session");
+    await expect(sync({ sender: Object.assign(new EventEmitter(), { id: 2 }) }, "project", input)).rejects.toThrow("another document session");
+    expect(service.close).not.toHaveBeenCalled();
+
+    sender.emit("did-navigate", {}, "file:///editor", 200, "OK");
+    const replacement = sync({ sender }, "project", { ...input, sessionId: "new-session" });
+    await Promise.resolve();
+    expect(service.close).toHaveBeenCalledExactlyOnceWith("project", "old-session");
+    expect(service.sync).toHaveBeenCalledOnce();
+    finishClose();
+    await replacement;
+    expect(service.sync).toHaveBeenCalledTimes(2);
+    expect(service.sync).toHaveBeenLastCalledWith("project", { ...input, sessionId: "new-session" });
+    expect(sender.listenerCount("did-navigate")).toBe(1);
+    expect(sender.listenerCount("destroyed")).toBe(1);
+    expect(sender.listenerCount("render-process-gone")).toBe(1);
+  });
+
+  for (const event of ["render-process-gone", "destroyed"]) {
+    it(`releases editor ownership on ${event} and removes lifecycle listeners`, async () => {
+      electron.handle.mockClear();
+      const service = { sync: vi.fn(async () => ({ revision: 1 })), close: vi.fn(async () => undefined) };
+      registerWorkingDocumentIpc(() => service as unknown as ProjectWorkingDocumentService);
+      const handlers = new Map(electron.handle.mock.calls.map(([channel, handler]) => [channel, handler]));
+      const sync = handlers.get(contract.desktopInvoke.documents.sync.channel)!;
+      const sender = Object.assign(new EventEmitter(), { id: 1 });
+      await sync({ sender }, "project", { sessionId: "old-session", revision: 1, files: [] });
+      sender.emit(event);
+      await sync({ sender: Object.assign(new EventEmitter(), { id: 2 }) }, "project", { sessionId: "new-session", revision: 1, files: [] });
+      expect(service.close).toHaveBeenCalledExactlyOnceWith("project", "old-session");
+      expect(sender.eventNames()).toEqual([]);
+    });
+  }
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PreviewNavigationEvents, previewNodeAtOffset, previewSpanContains } from "../../apps/desktop/src/renderer/preview/navigation.js";
+import { PreviewNavigationEvents, previewNodeAtOffset, previewSpanContains, previewSourcePosition } from "../../apps/desktop/src/renderer/preview/navigation.js";
 import { parsePreview } from "../../apps/desktop/src/renderer/preview/parser.js";
 import { DEFAULT_ENVIRONMENTS } from "../../apps/desktop/src/renderer/preview/environments.js";
 
@@ -17,6 +17,13 @@ Second paragraph.
     const node = previewNodeAtOffset(document.nodes, source.indexOf(String.raw`\section{Two}`));
     expect(node?.kind).toBe("block");
     expect(node && "title" in node && node.title).toBe("Two");
+  });
+
+  it("maps a clicked body offset to its actual source line and column, including CRLF", () => {
+    const text = "prefix\r\n  \\section{Title}\r\nFirst line.\r\n    Click here.\r\nEnd.";
+    const block = parsePreview(text, "main.tex", DEFAULT_ENVIRONMENTS).nodes.find(node => node.kind === "block")!;
+    expect(previewSourcePosition(text, block.source, text.indexOf("here"))).toEqual({ line: 4, column: 11 });
+    expect(previewSourcePosition(text, block.source)).toEqual({ line: 2, column: 3 });
   });
 
   it("resolves labels to the section header and text positions to their content region", () => {

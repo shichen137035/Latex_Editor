@@ -117,6 +117,16 @@ export class VirtualPreviewController {
     this.#schedule();
   }
   mountedCount(): number { return this.mounted.size; }
+  /** Establish a new anchor immediately, before late row measurements can
+   * compensate against a leaf captured at the previous reading position. */
+  scrollTo(element: HTMLElement, align: ScrollLogicalPosition): void {
+    this.#anchor = undefined;
+    element.scrollIntoView({ block: align });
+    if (!this.root) return;
+    const bounds = element.getBoundingClientRect();
+    this.#anchor = { element, id: element.closest<HTMLElement>("[data-virtual-node-id]")?.dataset.virtualNodeId ?? "", top: bounds.top - this.root.getBoundingClientRect().top, height: bounds.height, scrollTop: this.root.scrollTop };
+    this.#schedule();
+  }
 }
 
 function MeasuredRow({ item, controller, children, as = "div", ordinal, hideMarker }: { item: VirtualPreviewItem; controller: VirtualPreviewController; children: ReactNode; as?: "div" | "li"; ordinal?: number; hideMarker?: boolean }) {

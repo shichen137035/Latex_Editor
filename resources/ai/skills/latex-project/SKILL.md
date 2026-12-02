@@ -1,8 +1,10 @@
 ---
 name: latex-project
-description: Find, revise and compile LaTeX content while preserving project conventions.
+description: Locate, edit, and compile LaTeX source through project capabilities.
 ---
 
-# Latex Project
+# LaTeX project operations
 
-Locate relevant content through capability discovery and lightweight metadata. Read only necessary source. Prefer precise edits with a current revision and expected text; refetch after conflicts. Preserve wrappers, labels, citations, document language and formatting. Use the application compilation capability when validation is needed, inspect diagnostics, and report the result. Keep generated files out of edits.
+Find relevant files or blocks through project metadata. Read only the source needed for the task. Make precise edits with current revisions and exact expected text. Read the latest source after a conflict. Preserve wrappers, labels, citations, language, and formatting. Exclude generated files.
+
+Validate through the application's compile capability when needed, inspect diagnostics, and report results.

@@ -19,10 +19,15 @@ export async function projectPdfDocuments(project: Project, files: {
   };
   walk(await files.listTree(project.id));
   const sources = new Map<string, string>();
-  await Promise.all(paths.filter(path => /\.tex$/i.test(path)).map(async path => {
-    try { sources.set(path, (await files.readText(project.id, path)).content); } catch { /* Unreadable source stays out of ownership discovery. */ }
-  }));
-  await pruneStaleDocumentOutputs(project.canonicalPath, paths.filter(path => /\.tex$/i.test(path)));
+  const sourcePaths = paths.filter(path => /\.tex$/i.test(path));
+  // Template collections can contain thousands of documents. Keep their file
+  // handles and transient read buffers bounded while discovering PDF ownership.
+  for (let offset = 0; offset < sourcePaths.length; offset += 16) {
+    await Promise.all(sourcePaths.slice(offset, offset + 16).map(async path => {
+      try { sources.set(path, (await files.readText(project.id, path)).content); } catch { /* Unreadable source stays out of ownership discovery. */ }
+    }));
+  }
+  await pruneStaleDocumentOutputs(project.canonicalPath, sourcePaths);
   const included = (file: string, seen = new Set<string>()): string[] => {
     if (seen.has(file)) return [];
     seen.add(file);

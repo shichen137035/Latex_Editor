@@ -369,6 +369,7 @@ export class CodexAppServer {
   }
 
   async #handleDynamicToolCall(requestId: string | number, params: JsonRecord): Promise<void> {
+    const child = this.#child;
     const threadId = typeof params.threadId === "string" ? params.threadId : "";
     const toolName = typeof params.tool === "string" ? params.tool : "";
     const handler = this.#dynamicToolHandlers.get(`${threadId}:${toolName}`);
@@ -382,8 +383,8 @@ export class CodexAppServer {
     } catch (error) {
       text = error instanceof Error ? error.message : String(error);
     }
-    if (!this.#child || this.#child.exitCode !== null) return;
-    this.#child.stdin.write(`${JSON.stringify({ id: requestId, result: { contentItems: [{ type: "inputText", text }], success } })}\n`);
+    if (child !== this.#child || !child || child.exitCode !== null || !child.stdin.writable) return;
+    child.stdin.write(`${JSON.stringify({ id: requestId, result: { contentItems: [{ type: "inputText", text }], success } })}\n`);
   }
 
   #request(method: string, params: JsonRecord): Promise<unknown> {

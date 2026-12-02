@@ -8,6 +8,7 @@ export const desktopChecks = [
   { id: "ai-review", area: "ai", script: "check-ai-review.cjs", summary: "Permissions, review, undo and long-history input performance", env: { TEXWEAVE_UI_TEST_OFFSCREEN: "1" } },
   { id: "ai-history", area: "ai", script: "check-ai-history.cjs", summary: "Conversation grouping, search, delete confirmation and persistence" },
   { id: "source-editor", area: "editor", script: "electron/check-source-editor.cjs", summary: "Source editing, undo, cursor restoration and navigation history" },
+  { id: "annotations", area: "editor", script: "electron/check-annotations.cjs", summary: "Source/Visual annotations, project persistence, relocation, AI drafts and explicit completion confirmation" },
   { id: "source-performance", area: "editor", script: "electron/check-source-performance.cjs", summary: "Long-file scrolling cost and continued editability" },
   { id: "document-title", area: "editor", script: "electron/check-document-title.cjs", summary: "Document title source editing, save and cancel boundaries" },
   { id: "edit-history", area: "editor", script: "check-edit-history.cjs", summary: "Shared undo and redo across Visual, Code, blocks and tables" },

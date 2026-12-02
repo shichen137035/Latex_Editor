@@ -1,4 +1,4 @@
-import { buildOutline } from "./outline.js";
+import { buildOutline, buildOutlineRows, type OutlineRow } from "./outline.js";
 import { useExternalFiles } from "./useExternalFiles.js";
 import { readWorkspacePosition, writeWorkspacePosition } from "./workspacePosition.js";
 import { toolchainReadiness } from "../settings/toolchainReadiness.js";
@@ -7,7 +7,7 @@ import { DiffEditor, Editor, type OnMount } from "@monaco-editor/react";
 import type * as Monaco from "monaco-editor";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
-import type { AIChangeSet, AIConversation, BlockGraphSnapshot, BlockId, BlockTextEdit, CompileResult, Diagnostic, Project, ProjectTreeNode, SemanticBlock, SpellCheckStatus, StructuralHistoryState } from "@latex-editor/contracts";
+import { createAnnotationAnchor, resolveAnnotationAnchor, type AIChangeSet, type AIConversation, type AnnotationAnchor, type BlockGraphSnapshot, type BlockId, type BlockTextEdit, type CompileResult, type Diagnostic, type Project, type ProjectAnnotation, type ProjectTreeNode, type SemanticBlock, type SpellCheckStatus, type StructuralHistoryState } from "@latex-editor/contracts";
 import toolbarActions from "../resources/toolbar-actions.json" with { type: "json" };
 import { t, type MessageKey } from "../i18n/index.js";
 import { PreviewPane } from "../preview/PreviewPane.js";
@@ -53,14 +53,15 @@ import { AutomaticCompileScheduler } from "./AutomaticCompileScheduler.js";
 import { citationInsertionOffset, citationText, insertPreviewCitation } from "../references/citationInsertion.js";
 import { BibtexPreviewPane } from "../references/BibtexPreviewPane.js";
 import { ProjectHistoryPanel } from "../history/ProjectHistoryPanel.js";
-import { AIView } from "../ai/AIView.js";
+import { AIView, type AIDraftRequest } from "../ai/AIView.js";
+import { AnnotationPanel, AnnotationDialog, useProjectAnnotations } from "../annotations/index.js";
 import { ContextMenu, DiagnosticRow, EntryNameInput, Icon, Logo, Menu, Placeholder, SpellContextMenu, Tree, spellLanguageLabel, type FileContext } from "./WorkbenchComponents.js";
 import { projectPathJoin, createWorkbenchFileActions, type DeleteEntryRequest, type EditorTab, type EntryNameRequest } from "./fileActions.js";
 import { createFileOpeningController } from "./fileOpening.js";
 import { createProjectSessionController } from "./projectSession.js";
 import { createHistoryRestoreHandler } from "./historyRestore.js";
 import { useEditorStateEffects } from "./editorStateEffects.js";
-import { restoreLayout, projectFilePaths, sourceOffsetAtLine } from "./layout.js";
+import { restoreLayout, projectFilePaths, previewOffsetAtLine } from "./layout.js";
 import { createNavigationController, type NavigationRequest } from "./navigationController.js";
 import { createWorkbenchEditorMount, type SourceMathPreview } from "./editorMount.js";
 import { createAIChangeController } from "./aiChangeController.js";
@@ -76,8 +77,8 @@ import { useWorkingDocuments } from "./workingDocuments.js";
 import { OutlineList } from "./OutlineList.js";
 import { createUserBlockController, type BoundaryRepairPrompt } from "./userBlockController.js";
 
-type SidebarMode = "files" | "search" | "library" | "ai" | "history" | "relations" | "help";
-const sidebarCommands: Record<SidebarMode, CommandId> = { files: "sidebar.files", search: "sidebar.search", library: "sidebar.library", ai: "ai.open", history: "sidebar.history", relations: "sidebar.relations", help: "sidebar.help" };
+type SidebarMode = "files" | "search" | "library" | "ai" | "history" | "relations" | "annotations" | "help";
+const sidebarCommands: Record<SidebarMode, CommandId> = { files: "sidebar.files", search: "sidebar.search", library: "sidebar.library", ai: "ai.open", history: "sidebar.history", relations: "sidebar.relations", annotations: "sidebar.annotations", help: "sidebar.help" };
 type BottomTab = "problems" | "output" | "compileLog";
 type MenuName = "file" | "edit" | "view" | "history" | "projects";
 
@@ -85,6 +86,7 @@ type MenuName = "file" | "edit" | "view" | "history" | "projects";
 
 type FileDropDetail = { paths: string[]; destination: string };
 type BlockContext = { x: number; y: number; selection: DocumentSelection };
+type AnnotationDraft = { path: string; anchor: AnnotationAnchor; existing?: ProjectAnnotation };
 type BlockCreationAvailability = { kind: "none" | "checking" | "valid" | "repair" | "invalid" } | { kind: "edit"; block: SemanticBlock };
 
 
@@ -98,6 +100,12 @@ export function Workbench({ project, projects, environments, onHome, onSwitch, o
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>("files");
+  const projectAnnotations = useProjectAnnotations(project.id);
+  const [annotationDraft, setAnnotationDraft] = useState<AnnotationDraft>();
+  const [annotationToolbar, setAnnotationToolbar] = useState<HTMLElement | null>(null);
+  const [aiDraftRequest, setAiDraftRequest] = useState<AIDraftRequest>();
+  const annotationJumpSequence = useRef(0);
+  useEffect(() => () => { annotationJumpSequence.current++; }, []);
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const [tree, setTree] = useState<ProjectTreeNode[]>([]);
   const [treeFilter, setTreeFilter] = useState("");
@@ -199,6 +207,7 @@ export function Workbench({ project, projects, environments, onHome, onSwitch, o
   const sourcePositions = useRef(new Map(restoredWorkspace.source));
   const sourceModelPath = useRef<string | undefined>(undefined);
   const sourceRestoredFor = useRef<string | undefined>(undefined);
+  const pdfFileRef = useRef(pdfFile); pdfFileRef.current = pdfFile;
   const forwardSyncToPdfRef = useRef<(path: string, line: number, column?: number) => Promise<void>>(async () => undefined);
   const navigationNonce = useRef(0);
   const navigationHistory = useRef(new NavigationHistory());
@@ -546,16 +555,16 @@ export function Workbench({ project, projects, environments, onHome, onSwitch, o
   const { createEntry, moveEntry, importFromComputer, fileContextItems } = createWorkbenchFileActions({
     api, project, fileContext, activePath, tabsRef, savedContents, editHistory, navigationHistory,
     setTabs, setActivePath, setLayout, importingProjectEntries, setImportingProjectEntries,
-    setNameRequest, setDeleteRequest, refreshTree, openFile, onSwitch
+    setNameRequest, setDeleteRequest, refreshTree, reloadAnnotations: projectAnnotations.reload, openFile, onSwitch
   });
 
   const { currentNavigationOrigin, requestPreviewAtSourcePosition, navigateTo, navigateBack, navigateForward, forwardSyncToPdf, reverseSyncFromPdf } = createNavigationController({
-    project, api, pdfFile, layout, layoutRef, setLayout, activePathRef, tabsRef, editorRef, sourceModelPath, lastTextPane,
+    project, api, pdfFile, pdfFileRef, pdfRevisionRef: pdfDocuments.pdfRevisionRef, layout, layoutRef, setLayout, activePathRef, tabsRef, editorRef, sourceModelPath, lastTextPane,
     sourcePositions, previewPositions, previewViewportAnchor, navigationHistory, navigationNonce, fileOpenSequence,
     setNavigationRequest, setPdfTarget, openFile,
     onNavigationPosition: (fileId, offset) => { previewClickAnchor.current = { fileId, offset }; },
     reportSyncError: (message) => setBlockNotice(/SYNCTEX_DATA_(MISSING|STALE)/.test(message) ? t("pdf.syncDataHint") : /SYNCTEX_NO_MATCH/.test(message) ? t("pdf.syncNoMatch") : message),
-    canSync: () => { if (pdfOriginRef.current === "ai-workspace") { setBlockNotice(t("pdf.aiSyncHint")); return false; } return true; },
+    canSync: (path) => { if (pdfOriginRef.current === "ai-workspace") { setBlockNotice(t("pdf.aiSyncHint")); return false; } if (path && tabsRef.current.some(tab => tab.path === path && tab.dirty)) { setBlockNotice(t("pdf.syncDataHint")); return false; } return true; },
     prepareNavigation: () => {
       if (store.get("confirmPreviewEdits") && unsavedChanges.hasDraftChanges() && !window.confirm(t("preview.unsavedMessage"))) return false;
       unsavedChanges.commitDrafts(flushSync);
@@ -757,7 +766,7 @@ export function Workbench({ project, projects, environments, onHome, onSwitch, o
     searchDocuments, searchResponse, filterOptions, searching, replacing, searchReady, searchNotice, updateSavedSearchDocument,
     selectSearchResult, replaceCurrentSearchResult, replaceAllSearchResults
   } = useSearchController({
-    api, project, tree, tabs, activePath, previewEnvironments, previewDirectives: store.get("previewDirectives"), tabsRef, savedContents,
+    api, project, tree, tabs, activePath, filterOptionsVisible: sidebarMode === "search" && layout.sidebarVisible, previewEnvironments, previewDirectives: store.get("previewDirectives"), tabsRef, savedContents,
     changeDocument, navigateTo, setProjectMathSources,
     prepareNavigation: () => {
       if (store.get("confirmPreviewEdits") && unsavedChanges.hasDraftChanges() && !window.confirm(t("preview.unsavedMessage"))) return false;
@@ -765,14 +774,67 @@ export function Workbench({ project, projects, environments, onHome, onSwitch, o
     }
   });
   const referenceIndex = useMemo(() => new ProjectReferenceIndex(), [project.id]);
-  referenceIndex.update(searchDocuments.map(file => ({ path: file.fileId, content: file.content })), project.mainFile);
+  useMemo(() => referenceIndex.update(searchDocuments.map(file => ({ path: file.fileId, content: file.content })), project.mainFile), [referenceIndex, searchDocuments, project.mainFile]);
   const resolveReference = useCallback((label: string) => referenceIndex.resolve(activePathRef.current ?? "", label), [referenceIndex]);
+  const annotationSources = useMemo(() => sidebarMode === "annotations" && layout.sidebarVisible
+    ? new Map(searchDocuments.map(file => [file.fileId, file.content]))
+    : new Map<string, string>(), [sidebarMode, layout.sidebarVisible, searchDocuments]);
+
+  function openAnnotationDraft(selection?: DocumentSelection) {
+    if (!project.writable || !selection) return;
+    const tab = tabsRef.current.find(item => item.path === selection.fileId);
+    const range = tab && normalizeDocumentSelection(tab.content, selection);
+    if (!tab || !range) return;
+    try {
+      const anchor = createAnnotationAnchor(tab.content, range.start, range.end);
+      setBlockContext(undefined);
+      setAnnotationDraft({ path: tab.path, anchor });
+    } catch {
+      setBlockNotice(t("annotations.invalidSelection"));
+    }
+  }
+
+  async function locateAnnotation(annotation: ProjectAnnotation) {
+    const sequence = ++annotationJumpSequence.current;
+    const fileSequence = fileOpenSequence.current;
+    const nonce = navigationNonce.current;
+    const readOpen = () => tabsRef.current.find(tab => tab.path === annotation.path)?.content;
+    try {
+      const source = readOpen() ?? (await api?.files.read(project.id, annotation.path))?.content;
+      if (sequence !== annotationJumpSequence.current || fileSequence !== fileOpenSequence.current || nonce !== navigationNonce.current || source === undefined) return;
+      await navigateTo(annotation.path, () => {
+        const location = resolveAnnotationAnchor(readOpen() ?? source, annotation.anchor);
+        if ("start" in location) return { offset: location.start };
+        setBlockNotice(t(location.status === "ambiguous" ? "annotations.ambiguous" : "annotations.stale"));
+        return { line: annotation.anchor.line };
+      });
+    } catch (reason) {
+      if (sequence === annotationJumpSequence.current) setBlockNotice(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+
+  function askAIAboutAnnotation(annotation: ProjectAnnotation) {
+    setAiDraftRequest({ text: t(annotation.kind === "suggestion" ? "annotations.aiSuggestionPrompt" : "annotations.aiNotePrompt", { id: annotation.id }) });
+    setSidebarMode("ai");
+    setLayout(value => ({ ...value, sidebarVisible: true }));
+  }
+
+  async function saveAnnotation(text: string, kind: ProjectAnnotation["kind"]) {
+    if (!annotationDraft) return;
+    if (annotationDraft.existing) await projectAnnotations.update(annotationDraft.existing.id, text);
+    else await projectAnnotations.create({ path: annotationDraft.path, anchor: annotationDraft.anchor, kind, text });
+    setSidebarMode("annotations");
+    setLayout(value => ({ ...value, sidebarVisible: true }));
+  }
   const jumpToReference = (anchor: { fileId: string; offset: number; linkText: string; targetLabel: string }, view: "source" | "preview") => {
     if (anchor.fileId !== activePathRef.current) return;
     const target = referenceIndex.resolve(anchor.fileId, anchor.targetLabel);
     const from = currentNavigationOrigin(anchor.offset);
     if (!target || !from) return;
-    void navigateTo(target.path, { offset: target.offset }, view, true, {
+    void navigateTo(target.path, () => {
+      const current = referenceIndex.resolve(anchor.fileId, anchor.targetLabel);
+      return current?.path === target.path ? { offset: current.offset } : undefined;
+    }, view, true, {
       ...from, link: { start: anchor.offset, text: anchor.linkText, targetLabel: target.label, targetPath: target.path }
     }).catch(error => setBlockNotice(error instanceof Error ? error.message : String(error)));
   };
@@ -952,12 +1014,21 @@ export function Workbench({ project, projects, environments, onHome, onSwitch, o
     getOpenDocuments: () => tabsRef.current.map(tab => ({ path: tab.path, content: tab.content })),
     resolveReference: (path, label) => referenceIndex.resolve(path, label),
     onReferenceJump: jump => { if (activePathRef.current) jumpToReference({ fileId: activePathRef.current, offset: jump.offset, linkText: jump.text, targetLabel: jump.label }, "source"); },
+    onAddAnnotation: openAnnotationDraft,
     setDetectedSpellLanguage, setSpellContextMenu
   });
 
   const outline = useMemo(() => buildOutline(activeTab?.content ?? ""), [activeTab?.content]);
 
-  const navigateToOutline = (line: number) => { if (activePath) void navigateTo(activePath, { line }); };
+  const navigateToOutline = (item: OutlineRow) => {
+    if (!activePath) return;
+    void navigateTo(activePath, () => {
+      const content = tabsRef.current.find(tab => tab.path === activePath)?.content;
+      if (content === undefined) return;
+      const current = buildOutlineRows(buildOutline(content), new Set()).find(row => row.id === item.id);
+      return current ? { offset: current.offset } : undefined;
+    });
+  };
   const openAIFileReference = async (path: string, line?: number) => {
     await navigateTo(path, line ? { line } : {});
   };
@@ -1114,14 +1185,14 @@ export function Workbench({ project, projects, environments, onHome, onSwitch, o
   const outputToolbar = <div className="output-toolbar"><button className="compile-button" onClick={() => { commands.execute("latex.compile"); }} disabled={compileState === "running"}><Icon name="play"/><span>{t(compileState === "running" ? "build.compiling" : "build.compile")}</span></button>{enginePicker}<button onClick={() => { setBottomTab("compileLog"); setBottomVisible(true); }}>{t("build.log")}</button><div className="toolbar-spacer"/><button className={layout.rightPane === "pdf" ? "active" : ""} onClick={() => setLayout((value) => ({ ...value, rightPane: value.rightPane === "pdf" ? "preview" : "pdf" }))}>{layout.rightPane === "pdf" ? t("menu.preview") : t("menu.pdf")}</button></div>;
   const sourcePaneContent = <section className="work-pane source-pane">{sourceTabs}{sourceEditor}</section>;
   const sourcePane = <section className="work-pane source-pane">{sourceTabs}{sourceToolbar}{sourceEditor}</section>;
-  const previewRequest = activeTab && navigationRequest?.path === activeTab.path ? { fileId: activeTab.path, offset: navigationRequest.offset ?? sourceOffsetAtLine(activeTab.content, navigationRequest.line ?? 1, navigationRequest.column), nonce: navigationRequest.nonce } : undefined;
+  const previewRequest = activeTab && navigationRequest?.path === activeTab.path ? { fileId: activeTab.path, offset: navigationRequest.offset ?? previewOffsetAtLine(activeTab.content, navigationRequest.line ?? 1, navigationRequest.column), nonce: navigationRequest.nonce } : undefined;
   const applyPreviewSourceChange = (next: string, changes?: PreviewTextChange[]) => {
     if (!activePath) return;
     warnAboutConcurrentAIEdit(activePath, next);
     const edits = changes?.map((change) => ({ start: change.from, end: change.to, newLength: change.insertedText.length }));
     changeDocument(activePath, next, false, edits, true, true, changes);
   };
-  const previewProps = { getOpenDocuments: () => tabsRef.current.map(tab => ({ path: tab.path, content: tab.content })), filePath: activeTab?.path, source: activeTab?.content, sourceTransaction: previewSourceTransaction.current, definitions: previewEnvironments, mathContext, filterQuery, searchQuery, searchResults: searchResponse.results, activeSearchResult, highlightRange: createdBlockHighlight, locateRequest: previewRequest, restoreOffset: activeTab ? previewPositions.current.get(activeTab.path)?.offset ?? sourcePositions.current.get(activeTab.path)?.offset : undefined, restoreScrollTop: activeTab ? previewPositions.current.get(activeTab.path)?.scrollTop : undefined, onLocated: (nonce: number) => setNavigationRequest((current) => current?.nonce === nonce ? undefined : current), onHighlightLocated: (nonce: number) => setCreatedBlockHighlight((current) => current?.nonce === nonce ? undefined : current), relation: blockSnapshot ? { active: relationModeActive && relationDocumentFiltered, snapshot: blockSnapshot, transientToBlockId: previewSemanticIds, focusId: relationFocusId, direction: relationDirection, matchIds: relationProjection.matchIds, contextIds: relationProjection.contextIds, locateRequest: relationLocateRequest, onLocated: (nonce: number) => setRelationLocateRequest((current) => current?.nonce === nonce ? undefined : current), onFocus: focusRelationBlock, onToggle: toggleRelation } : undefined, onSourceChange: applyPreviewSourceChange, onSelectionChange: setPreviewSelection, onSelectionContextMenu: (selection: DocumentSelection, x: number, y: number) => { setPreviewSelection(selection); setBlockContext({ selection, x, y }); }, onViewportAnchorChange: trackPreviewViewport, onClickSourcePosition: trackPreviewClick, onLocateDiagnostic: (source: SourceSpan) => { void navigateTo(source.filePath, { offset: source.startOffset }, "source"); }, resolveReference, onJumpFromPosition: (anchor: { fileId: string; offset: number; targetOffset: number; linkText: string; targetLabel: string }) => jumpToReference(anchor, "preview"), onPasteImage: project.writable ? (offset: number) => pasteImage(undefined, true, offset) : undefined, onFigureChange: project.writable ? changePreviewFigure : undefined, onFigureSelect: (selection?: FigureSelection) => { if (selection) { setInspectorBlock(undefined); setTableSelection(undefined); } setFigureSelection(selection); }, onFigureSlotSelect: (selection: FigureSelection) => { if (!project.writable) return; setInspectorBlock(undefined); setTableSelection(undefined); setFigureSelection(selection); setImageDialog({ kind: "replace", selection, imageIndex: selection.imageIndex ?? 0 }); }, onTableSelect: (selection?: TableSelection) => { if (selection) { setInspectorBlock(undefined); setFigureSelection(undefined); } setTableSelection(selection); }, onTableChange: applyPreviewTableChange, api, projectId: project.id, tree, onSpellContextMenu: setSpellContextMenu, onDetectedLanguage: setDetectedSpellLanguage, onForwardSync: forwardSyncToPdf };
+  const previewProps = { getOpenDocuments: () => tabsRef.current.map(tab => ({ path: tab.path, content: tab.content })), filePath: activeTab?.path, source: activeTab?.content, sourceTransaction: previewSourceTransaction.current, definitions: previewEnvironments, mathContext, filterQuery, searchQuery, searchResults: searchResponse.results, activeSearchResult, highlightRange: createdBlockHighlight, locateRequest: previewRequest, restoreOffset: activeTab ? previewPositions.current.get(activeTab.path)?.offset ?? sourcePositions.current.get(activeTab.path)?.offset : undefined, restoreScrollTop: activeTab ? previewPositions.current.get(activeTab.path)?.scrollTop : undefined, onLocated: (nonce: number) => setNavigationRequest((current) => current?.nonce === nonce ? undefined : current), onHighlightLocated: (nonce: number) => setCreatedBlockHighlight((current) => current?.nonce === nonce ? undefined : current), relation: blockSnapshot ? { active: relationModeActive && relationDocumentFiltered, snapshot: blockSnapshot, transientToBlockId: previewSemanticIds, focusId: relationFocusId, direction: relationDirection, matchIds: relationProjection.matchIds, contextIds: relationProjection.contextIds, locateRequest: relationLocateRequest, onLocated: (nonce: number) => setRelationLocateRequest((current) => current?.nonce === nonce ? undefined : current), onFocus: focusRelationBlock, onToggle: toggleRelation } : undefined, onAnnotate: project.writable ? openAnnotationDraft : undefined, onSourceChange: applyPreviewSourceChange, onSelectionChange: setPreviewSelection, onSelectionContextMenu: (selection: DocumentSelection, x: number, y: number) => { setPreviewSelection(selection); setBlockContext({ selection, x, y }); }, onViewportAnchorChange: trackPreviewViewport, onClickSourcePosition: trackPreviewClick, onLocateDiagnostic: (source: SourceSpan) => { void navigateTo(source.filePath, { offset: source.startOffset }, "source"); }, resolveReference, onJumpFromPosition: (anchor: { fileId: string; offset: number; targetOffset: number; linkText: string; targetLabel: string }) => jumpToReference(anchor, "preview"), onPasteImage: project.writable ? (offset: number) => pasteImage(undefined, true, offset) : undefined, onFigureChange: project.writable ? changePreviewFigure : undefined, onFigureSelect: (selection?: FigureSelection) => { if (selection) { setInspectorBlock(undefined); setTableSelection(undefined); } setFigureSelection(selection); }, onFigureSlotSelect: (selection: FigureSelection) => { if (!project.writable) return; setInspectorBlock(undefined); setTableSelection(undefined); setFigureSelection(selection); setImageDialog({ kind: "replace", selection, imageIndex: selection.imageIndex ?? 0 }); }, onTableSelect: (selection?: TableSelection) => { if (selection) { setInspectorBlock(undefined); setFigureSelection(undefined); } setTableSelection(selection); }, onTableChange: applyPreviewTableChange, api, projectId: project.id, tree, onSpellContextMenu: setSpellContextMenu, onDetectedLanguage: setDetectedSpellLanguage, onForwardSync: forwardSyncToPdf };
   const anchoredPreviewProps = { ...previewProps, onInsertionAnchorChange: trackPreviewInsertion, showWhitespace: showSourceWhitespace };
   const bibPreview = activeTab?.path.toLocaleLowerCase().endsWith(".bib") ? <BibtexPreviewPane source={activeTab.content} filePath={activeTab.path} projectId={project.id} documents={searchDocuments} restoreScrollTop={previewPositions.current.get(activeTab.path)?.scrollTop} onScrollPositionChange={(scrollTop) => { if (activePathRef.current === activeTab.path) previewPositions.current.set(activeTab.path, { offset: 0, scrollTop }); }} onSourceChange={setEditorContent} onLocate={({ filePath, offset }) => {
     void navigateTo(filePath, { offset }, filePath === activePath ? "source" : "preserve");
@@ -1134,6 +1205,14 @@ export function Workbench({ project, projects, environments, onHome, onSwitch, o
   const splitToolbar = <div className="split-toolbar"><div className="split-toolbar-left latex-toolbar">{editorQuickActions}<div className="toolbar-spacer"/>{whitespaceToggle}{viewSwitch(layout.leftPane)}</div><div className="split-toolbar-right">{outputToolbar}</div></div>;
 
   return <div className="workbench" data-theme={store.get("theme")} data-side-panel-display={store.get("sidePanelDisplay")}>
+    {annotationDraft && createPortal(<AnnotationDialog
+      key={annotationDraft.existing?.id ?? `${annotationDraft.path}:${annotationDraft.anchor.start}:${annotationDraft.anchor.end}`}
+      kind={annotationDraft.existing?.kind ?? "suggestion"}
+      target={{ path: annotationDraft.path, quote: annotationDraft.anchor.quote, line: annotationDraft.anchor.line }}
+      writable={project.writable}
+      {...(annotationDraft.existing ? { initialText: annotationDraft.existing.text, editing: true } : {})}
+      onSave={saveAnnotation} onClose={() => setAnnotationDraft(undefined)}
+    />, window.document.body)}
     {deleteRequest && <div className="modal-backdrop"><section className="modal-card" role="dialog" aria-label={t("files.deleteTitle")}>
       <p>{t("files.deleteMessage", { path: deleteRequest.path })}</p>
       <button onClick={() => { deleteRequest.resolve(false); setDeleteRequest(undefined); }}>{t("project.cancel")}</button>
@@ -1149,7 +1228,7 @@ export function Workbench({ project, projects, environments, onHome, onSwitch, o
     <header className="workbench-topbar" ref={workbenchRef}><button className="logo-button" onClick={leaveProject} title={t("project.directory")}><Logo/><span>{t("app.name")}</span></button><nav className="app-menus">{(["file", "edit", "view", "history"] as const).map((menu) => <div className="menu-anchor" key={menu}><button onMouseDown={(event) => { if (menu === "edit") event.preventDefault(); }} onClick={() => setActiveMenu(activeMenu === menu ? undefined : menu)}>{t(`menu.${menu}` as MessageKey)}</button>{activeMenu === menu && <Menu items={menuItems(menu)} onClose={() => setActiveMenu(undefined)}/>}</div>)}</nav><div className="project-switcher menu-anchor"><button onClick={() => setActiveMenu(activeMenu === "projects" ? undefined : "projects")}><strong>{project.name}</strong><Icon name="chevron"/></button>{activeMenu === "projects" && <div className="menu-popover project-menu">{projects.map((item) => <button key={item.id} onClick={() => { setActiveMenu(undefined); switchProject(item); }}><span>{item.name}</span>{item.id === project.id && <b>✓</b>}</button>)}<div className="menu-divider"/><button onClick={() => { setActiveMenu(undefined); leaveProject(); }}>{t("project.directory")}</button></div>}</div><button className={`save-status ${saveState}`} onClick={() => { commands.execute("file.save"); }}><Icon name="save"/>{t(`save.${saveState}` as MessageKey)}</button></header>
     <div className="workbench-body">
       <aside className="activity-bar">
-        <div>{(["files", "search", "library", "ai", "history", "relations"] as const).map((mode) => <button key={mode} className={layout.sidebarVisible && sidebarMode === mode ? "active" : ""} title={activityTitle(mode)} onClick={() => commands.execute(sidebarCommands[mode])}><Icon name={mode}/><span>{t(`activity.${mode}` as MessageKey)}</span></button>)}</div>
+        <div>{(["files", "search", "library", "ai", "annotations", "history", "relations"] as const).map((mode) => <button key={mode} className={layout.sidebarVisible && sidebarMode === mode ? "active" : ""} title={activityTitle(mode)} onClick={() => commands.execute(sidebarCommands[mode])}><Icon name={mode}/><span>{t(`activity.${mode}` as MessageKey)}</span></button>)}</div>
         <div><button className={settingsOpen ? "active" : ""} title={t("activity.settings")} onClick={() => commands.execute("settings.open")}><Icon name="settings"/><span>{t("activity.settings")}</span></button><button data-help-ui className={layout.sidebarVisible && sidebarMode === "help" ? "active" : ""} title={activityTitle("help")} onClick={() => commands.execute(sidebarCommands.help)}><Icon name="help"/><span>{t("activity.help")}</span></button></div>
       </aside>
       {layout.sidebarVisible && <><aside className="sidebar" style={{ width: layout.sidebarWidth }}>
@@ -1159,6 +1238,7 @@ export function Workbench({ project, projects, environments, onHome, onSwitch, o
             {sidebarMode === "search" && <span ref={setSearchToolbarTarget} className="library-toolbar-target"/>}
             {sidebarMode === "library" && <span ref={setLibraryToolbarTarget} className="library-toolbar-target"/>}
             {sidebarMode === "history" && <span ref={setHistoryToolbarTarget} className="history-toolbar-target"/>}
+            {sidebarMode === "annotations" && <span ref={setAnnotationToolbar} className="history-toolbar-target"/>}
             {sidebarMode === "files" && <><button className="sidebar-section-toggle" aria-expanded={!layout.filesCollapsed} title={`${t(layout.filesCollapsed ? "blockOperation.expand" : "blockOperation.collapse")}: ${t("sidebar.files")}`} aria-label={`${t(layout.filesCollapsed ? "blockOperation.expand" : "blockOperation.collapse")}: ${t("sidebar.files")}`} onClick={() => setLayout(value => ({ ...value, filesCollapsed: !value.filesCollapsed }))}><Icon name="chevron"/></button><button onClick={() => void createEntry(false, "")} title={t("files.newFile")}><Icon name="plus"/></button><button onClick={() => { void refreshTree().catch((error: unknown) => setBlockNotice(error instanceof Error ? error.message : String(error))); }} data-action="refresh-files" title={t("sidebar.refresh")}><Icon name="refresh"/></button></>}
             {sidebarMode === "relations" && <button className="relation-back" disabled={!relationFocusHistory.length} onClick={relationBack} title={t("relation.back")} aria-label={t("relation.back")}><Icon name="back"/></button>}
             <button className="sidebar-collapse-button" onClick={() => setLayout((value) => ({ ...value, sidebarVisible: false }))} title={t("sidebar.collapse")} aria-label={t("sidebar.collapse")}>‹</button>
@@ -1168,12 +1248,25 @@ export function Workbench({ project, projects, environments, onHome, onSwitch, o
         {sidebarMode === "relations" && <RelationBrowser snapshot={blockSnapshot ?? emptyBlockSnapshot} definitions={previewEnvironments} selectedId={relationSelectedId} scope={currentRelationScope} documentFiltered={relationDocumentFiltered} onDocumentFiltered={setRelationDocumentFiltered} onSelect={setRelationSelectedId} focusId={relationFocusId} direction={relationDirection} depth={relationDepth} filters={relationFilters} viewMode={filterQuery.viewMode} onFocus={focusRelationBlock} onLocate={(id) => void locateRelationBlock(id)} onDirection={setRelationDirection} onDepth={setRelationDepth} onFilters={setRelationFilters} onToggleRelation={(id, event) => toggleRelation(id, event.clientX, event.clientY)}/>}
         {sidebarMode === "search" && <AdvancedSearchPanel toolbarTarget={searchToolbarTarget} focusRequest={searchFocusRequest} searching={searching} busy={replacing} ready={searchReady} canReplace={project.writable} notice={searchNotice} query={searchQuery} response={searchResponse} activeResultId={activeSearchResult?.id} replacement={replacement} replaceOpen={replaceOpen} filter={filterQuery} options={filterOptions} visibleGroups={store.get("visibleFilterGroups") as FilterGroupId[]} setQuery={setSearchQuery} setReplacement={setReplacement} setReplaceOpen={setReplaceOpen} setFilter={setFilterQuery} selectResult={(result) => void selectSearchResult(result)} replaceCurrent={() => void replaceCurrentSearchResult()} replaceAll={() => void replaceAllSearchResults()}/>}
         {sidebarMode === "library" && <ReferenceLibraryPanel toolbarTarget={libraryToolbarTarget} key={project.id} project={project} documents={searchDocuments} canCite={project.writable && !!activePath && /\.tex$/i.test(activePath)} onOpenReference={(path, offset) => void navigateTo(path, { offset })} onWriteBibliography={writeLinkedBibliography} onOpenLibrary={onOpenLibrary} onCite={citeReference}/>}
-        {sidebarMode === "ai" && <AIView projectId={project.id} projectRoot={project.canonicalPath} mathContext={mathContext} overrides={tabs.filter(tab => tab.dirty).map(({ path, content }) => ({ path, content }))} {...(activeTab ? { currentFile: activeTab.path, currentFileContent: activeTab.content } : {})} {...(creationSelection && activeTab && creationSelection.fileId === activeTab.path ? { selectedText: activeTab.content.slice(creationSelection.start, creationSelection.end) } : {})} onApplyChanges={applyAIChanges} onUndoChanges={undoAIChanges} onViewChanges={viewAIChanges} onOpenFile={(path, line) => { void navigateTo(path, line ? { line, column: 1 } : {}).catch((reason: unknown) => setBlockNotice(String(reason))); }} onReviewChanges={setAiReviewChanges} onOpenSettings={() => { setSettingsInitial("ai"); setSettingsOpen(true); }}/>}
+        {sidebarMode === "ai" && <AIView projectId={project.id} projectRoot={project.canonicalPath} mathContext={mathContext} overrides={tabs.filter(tab => tab.dirty).map(({ path, content }) => ({ path, content }))} {...(activeTab ? { currentFile: activeTab.path, currentFileContent: activeTab.content } : {})} {...(creationSelection && activeTab && creationSelection.fileId === activeTab.path ? { selectedText: activeTab.content.slice(creationSelection.start, creationSelection.end) } : {})} draftRequest={aiDraftRequest} onDraftRequestHandled={request => setAiDraftRequest(current => current === request ? undefined : current)} onApplyChanges={applyAIChanges} onUndoChanges={undoAIChanges} onViewChanges={viewAIChanges} onOpenFile={(path, line) => { void navigateTo(path, line ? { line, column: 1 } : {}).catch((reason: unknown) => setBlockNotice(String(reason))); }} onReviewChanges={setAiReviewChanges} onOpenSettings={() => { setSettingsInitial("ai"); setSettingsOpen(true); }}/>}
+        {sidebarMode === "annotations" && <AnnotationPanel
+          annotations={projectAnnotations.annotations} loading={projectAnnotations.loading} busy={projectAnnotations.busy}
+          error={projectAnnotations.error} writable={project.writable} toolbarTarget={annotationToolbar}
+          resolve={annotation => {
+            const source = annotationSources.get(annotation.path);
+            return source === undefined ? { status: "stale" } : resolveAnnotationAnchor(source, annotation.anchor);
+          }}
+          canAdd={Boolean(creationSelection)} onAdd={() => openAnnotationDraft(creationSelection)}
+          onNavigate={annotation => { void locateAnnotation(annotation); }} onAskAI={askAIAboutAnnotation}
+          onEdit={annotation => setAnnotationDraft({ path: annotation.path, anchor: annotation.anchor, existing: annotation })}
+          onRemove={annotation => projectAnnotations.remove(annotation.id)}
+          onRefresh={() => { void projectAnnotations.reload(); }}
+        />}
         {sidebarMode === "history" && <ProjectHistoryPanel toolbarTarget={historyToolbarTarget} projectId={project.id} onBeforeCapture={() => saveTabs(true)} onRestored={refreshAfterHistoryRestore} onOpenSettings={() => { setSettingsInitial("history"); setSettingsOpen(true); }}/>}
         {sidebarMode === "help" && <div className="generic-sidebar help-sidebar"><p>{t("helpMode.hint")}</p><button onClick={() => commands.execute("help.toggle")}>{t("helpMode.start")}</button><button onClick={() => { setSettingsInitial("shortcuts"); setSettingsOpen(true); }}>{t("settings.manager.shortcuts")}</button><button onClick={() => commands.execute("settings.open")}>{t("activity.settings")}</button></div>}
       </aside><div className="vertical-resizer" onPointerDown={(event) => startResize("sidebar", event)}/></>}
       <main className="workspace"><div className="workspace-main">{layout.mode === "single" ? singlePane : <><div className="split-toolbar-row">{splitToolbar}</div><div className="split-layout"><div style={{ width: `${layout.splitRatio}%` }}>{splitLeftContent}</div><div className="split-resizer" onPointerDown={(event) => startResize("split", event)}/><div style={{ width: `${100 - layout.splitRatio}%` }}>{secondaryContent}</div></div></>}</div>{bottomVisible && <><div className="bottom-resizer" onPointerDown={(event) => startResize("bottom", event)}/><section className="bottom-panel" style={{ height: layout.bottomPanelHeight }}><div className="bottom-tabs">{(["problems", "output", "compileLog"] as const).map((tab) => <button className={bottomTab === tab ? "active" : ""} key={tab} onClick={() => setBottomTab(tab)}>{t(`panel.${tab}` as MessageKey)}{tab === "problems" && diagnostics.length > 0 && <span>{diagnostics.length}</span>}</button>)}{bottomTab === "compileLog" && <CompileResultPicker results={compileResults} selected={compileResult} onSelect={setCompileResult}/>}<button className="panel-close" onClick={() => setBottomVisible(false)} title={t("common.close")}><Icon name="close"/></button></div><div className="panel-content">{bottomTab === "problems" && (diagnostics.length ? <div className="diagnostic-groups">{diagnosticGroups.map(([category, items]) => <section className="diagnostic-group" key={category}><h3>{category} <span>{items.length}</span></h3>{items.map((diagnostic, index) => <DiagnosticRow diagnostic={diagnostic} onOpen={() => void openDiagnostic(diagnostic)} key={`${diagnostic.message}-${index}`}/>)}</section>)}</div> : <p>{t("panel.noProblems")}</p>)}{bottomTab === "compileLog" && (compileResult ? <><div className="compile-log-status" aria-live="polite">{compileLogView?.compilationId === compileResult.compilationId && compileLogView.loading ? t("panel.loadingLog") : compileLogView?.compilationId === compileResult.compilationId && compileLogView.error ? `${t("panel.logUnavailable")} ${compileLogView.error}` : compileResult.logPath ? compileResult.logPath : ""}</div><pre>{compileLogView?.compilationId === compileResult.compilationId ? compileLogView.text : `${compileResult.stdoutTail}\n${compileResult.stderrTail}`}</pre></> : <p>{t("panel.noOutput")}</p>)}{bottomTab === "output" && <p>{t("panel.noOutput")}</p>}</div></section></>}</main>
       {figureSelection ? <FigureInspector selection={figureSelection} api={api} projectId={project.id} graphicPaths={figureGraphicPaths} preferences={store.get("images")} syntax={preferredSubfigureSyntax(figurePreambleContext)} editable={project.writable && environmentPreview(figureSelection.environmentId ?? "figure", previewEnvironments.find(value => value.id === (figureSelection.environmentId ?? "figure"))).behavior.inlineEditable} onClose={() => setFigureSelection(undefined)} onLocate={(imageIndex) => setImageDialog({ kind: "replace", selection: figureSelection, imageIndex })} onChange={replacement => applyPreviewFigureChange({ ...figureSelection, imageIndex: Math.min(figureSelection.imageIndex ?? 0, Math.max(0, parseImages(figureSelection.source).length - 1)) }, replacement)}/> : tableSelection ? <TableInspector selection={tableSelection} onClose={() => setTableSelection(undefined)} onChange={(replacement) => { if (!activeTab || activeTab.path !== tableSelection.fileId) return; setEditorContent(activeTab.content.slice(0, tableSelection.start) + replacement + activeTab.content.slice(tableSelection.end)); setTableSelection({ ...tableSelection, source: replacement, end: tableSelection.start + replacement.length }); }}/> : inspectorBlock ? <aside className="custom-block-inspector" aria-label={t("block.inspector")}><header><div><small>{t("block.customBlock")}</small><strong>{inspectorBlock.name || inspectorBlock.label || t("block.untitled")}</strong></div><button onClick={() => setInspectorBlock(undefined)} title={t("common.close")}><Icon name="close"/></button></header><div><label><span>{t("block.type")}</span><input value={inspectorBlock.role ?? inspectorBlock.type} onChange={(event) => setInspectorBlock((block) => block ? { ...block, role: event.target.value, type: event.target.value } : block)} onBlur={(event) => void updateInspectorBlock({ role: event.target.value || "custom", type: event.target.value || "custom" })}/></label><label><span>{t("block.name")}</span><input value={inspectorBlock.name ?? ""} placeholder={t("block.optional")} onChange={(event) => setInspectorBlock((block) => block ? { ...block, name: event.target.value, title: event.target.value } : block)} onBlur={(event) => void updateInspectorBlock({ name: event.target.value, title: event.target.value })}/></label><label><span>{t("block.label")}</span><input value={inspectorBlock.label ?? ""} placeholder={t("block.optional")} onChange={(event) => setInspectorBlock((block) => block ? { ...block, label: event.target.value } : block)} onBlur={(event) => void updateInspectorBlock({ label: event.target.value })}/></label><dl><div><dt>{t("block.origin")}</dt><dd>{inspectorBlock.origin}</dd></div><div><dt>{t("block.range")}</dt><dd>{inspectorBlock.range ? `${inspectorBlock.range.start}-${inspectorBlock.range.end}` : "--"}</dd></div></dl></div></aside> : relationModeActive && <RelationInspector snapshot={blockSnapshot ?? emptyBlockSnapshot} definitions={previewEnvironments} selectedId={relationSelectedId} scope={currentRelationScope} documentFiltered={relationDocumentFiltered} onDocumentFiltered={setRelationDocumentFiltered} onSelect={setRelationSelectedId} onLocate={(id) => void locateRelationBlock(id)} focusId={relationFocusId} direction={relationDirection} depth={relationDepth} history={structuralHistory} onDirection={setRelationDirection} onDepth={setRelationDepth} onFocus={focusRelationBlock} onRemove={(from, to) => void removeRelation(from, to).catch((error: unknown) => setBlockNotice(error instanceof Error ? error.message : String(error)))} onUndo={() => void undoStructure()} onRedo={() => void redoStructure()} onClose={() => setSidebarMode("files")}/>}
     </div><footer className="status-bar"><div><span>{activePath ?? project.mainFile ?? "--"}</span><span>{t("status.line", cursor)}</span><span>{t("status.encoding")}</span><span>{t("status.lineEnding")}</span></div><div><span>{t("status.engine")}</span><button onClick={() => { setBottomTab("problems"); setBottomVisible(true); }}>{compileResult && !compilationFailed ? `✓${t("build.succeeded")}` : compileResult ? `! ${t("build.failed")}` : t("build.notRun")}</button><button onClick={() => { setBottomTab("problems"); setBottomVisible(true); }}>{t("status.errors", { count: errors })}</button><button onClick={() => { setBottomTab("problems"); setBottomVisible(true); }}>{t("status.warnings", { count: warnings })}</button>{spellStatusControl}<button onClick={() => setBottomVisible((value) => !value)} title={t("panel.output")}><Icon name="panel"/></button></div></footer>
-  {sourceMathPreview && <MathPreviewPopover source={sourceMathPreview.source} displayMode={sourceMathPreview.displayMode} context={mathContext} anchor={sourceMathPreview.anchor} onInteractionChange={(active) => mathPopoverInteractionChangeRef.current(active)}/>} {settingsOpen && <SettingsDialog initial={settingsInitial} onClose={() => setSettingsOpen(false)}/>} {imageDialog && createPortal(<ImageInsertDialog tree={tree} replacement={imageDialog.kind === "replace"} onClose={() => setImageDialog(undefined)} onChoose={(choice) => void applyImageChoice(choice).catch((error: unknown) => setBlockNotice(error instanceof Error ? error.message : String(error)))}/>, document.body)} {tableDialogOpen && activeTab && createPortal(<TableInsertDialog documentSource={activeTab.content} defaults={{ style: store.get("tables").defaultStyle, headerRow: store.get("tables").defaultInsert.headerRow, addCaption: store.get("tables").defaultInsert.addCaption, addLabel: store.get("tables").defaultInsert.addLabel }} onClose={() => setTableDialogOpen(false)} onChoose={applyTableChoice}/>, document.body)} {fileContext && <ContextMenu context={fileContext} items={fileContextItems()} onClose={() => setFileContext(undefined)}/>} {blockContext && <ContextMenu context={blockContext} items={[{ label: t("block.createFromSelection"), action: () => void createUserBlockFromSelection(blockContext.selection).catch((error: unknown) => setBlockNotice(error instanceof Error ? error.message : String(error))) }]} onClose={() => setBlockContext(undefined)}/>} {spellContextMenu && <SpellContextMenu request={spellContextMenu} onClose={() => setSpellContextMenu(undefined)}/>}</div>;
+  {sourceMathPreview && <MathPreviewPopover source={sourceMathPreview.source} displayMode={sourceMathPreview.displayMode} context={mathContext} anchor={sourceMathPreview.anchor} onInteractionChange={(active) => mathPopoverInteractionChangeRef.current(active)}/>} {settingsOpen && <SettingsDialog initial={settingsInitial} onClose={() => setSettingsOpen(false)}/>} {imageDialog && createPortal(<ImageInsertDialog tree={tree} replacement={imageDialog.kind === "replace"} onClose={() => setImageDialog(undefined)} onChoose={(choice) => void applyImageChoice(choice).catch((error: unknown) => setBlockNotice(error instanceof Error ? error.message : String(error)))}/>, document.body)} {tableDialogOpen && activeTab && createPortal(<TableInsertDialog documentSource={activeTab.content} defaults={{ style: store.get("tables").defaultStyle, headerRow: store.get("tables").defaultInsert.headerRow, addCaption: store.get("tables").defaultInsert.addCaption, addLabel: store.get("tables").defaultInsert.addLabel }} onClose={() => setTableDialogOpen(false)} onChoose={applyTableChoice}/>, document.body)} {fileContext && <ContextMenu context={fileContext} items={fileContextItems()} onClose={() => setFileContext(undefined)}/>} {blockContext && <ContextMenu context={blockContext} items={[{ label: t("annotations.addAnnotation"), disabled: !project.writable, action: () => openAnnotationDraft(blockContext.selection) }, { label: t("block.createFromSelection"), action: () => void createUserBlockFromSelection(blockContext.selection).catch((error: unknown) => setBlockNotice(error instanceof Error ? error.message : String(error))) }]} onClose={() => setBlockContext(undefined)}/>} {spellContextMenu && <SpellContextMenu request={spellContextMenu} onClose={() => setSpellContextMenu(undefined)}/>}</div>;
 }

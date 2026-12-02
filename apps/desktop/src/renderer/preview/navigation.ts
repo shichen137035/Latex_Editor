@@ -1,5 +1,12 @@
 import type { PreviewNode, SourceSpan } from "./types.js";
 
+/** Convert the clicked inline source offset, rather than the outer block's header. */
+export function previewSourcePosition(source: Pick<string, "slice">, span: SourceSpan, offset = span.startOffset): { line: number; column: number } {
+  const safe = Math.max(span.startOffset, Math.min(span.endOffset, offset));
+  const lines = source.slice(span.startOffset, safe).split(/\r\n|\r|\n/);
+  return { line: span.startLine + lines.length - 1, column: lines.length === 1 ? span.startColumn + lines[0]!.length : lines.at(-1)!.length + 1 };
+}
+
 /** Source ranges are half-open; a boundary belongs to the following node. */
 export function previewSpanContains(span: Pick<SourceSpan, "startOffset" | "endOffset">, offset: number): boolean {
   return span.startOffset <= offset && (offset < span.endOffset || span.startOffset === span.endOffset && offset === span.startOffset);

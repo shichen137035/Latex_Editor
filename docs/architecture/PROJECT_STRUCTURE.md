@@ -233,3 +233,27 @@ Unsaved text and Preview drafts are preserved. A persistent conflict card offers
 未保存文本和预览草稿不会被覆盖；持续显示的冲突提示提供磁盘/本地选择，保存前检查未处理冲突（包含非 TeX 文件）。外部重载会清理失效的范围映射与该文件编辑历史；识别到程序自己的保存时保留撤销历史。外部删除文件仍保留打开的内容。离开项目会释放同步、定时器和监听。这里只检查已打开文件，不递归扫描项目，也不每两秒重建目录树。
 
 Tests / 测试：`editor-external-files.test.ts`, `project-session-navigation.test.ts`, `working-documents.test.ts`, `desktop-ipc.test.ts`; the `preview-startup` Electron check writes temporary sources outside the app and validates auto/manual refresh in both Visual layouts. / 桌面检查直接从程序外部写入临时源码，验证两种预览布局的自动与手动同步。
+
+Navigation accuracy / 跳转精度：Outline items retain exact heading command offsets, not just line numbers. Line-only PDF reverse-sync requests align past heading indentation in Visual mode. Explicit Preview jumps establish a new virtual-list scroll anchor before asynchronous geometry measurements; body-to-PDF sync resolves the clicked inline source offset rather than the enclosing section's first line. Late SyncTeX responses/errors are ignored when the selected PDF changes. Unsaved target buffers and saved sources newer than the PDF require recompilation rather than applying stale line mappings. / 大纲保留标题命令的精确偏移；PDF 仅提供行号时，预览定位会跳过行首缩进。显式跳转先更新虚拟列表滚动锚点，避免异步高度测量把位置推偏；正文到 PDF 使用点击位置，而非外层章节首行。切换 PDF 后忽略旧同步请求及错误。目标缓冲区未保存或磁盘源码晚于 PDF 时提示重编译，避免使用过期行号。Regression checks / 回归检查：`outline`, `preview-navigation`, `preview-scroll`, `navigation-controller`, `synctex` unit specs; `preview-navigation` and `pdf-preview` desktop checks.
+
+### Update lifetime and resource bounds / 更新生命周期与资源边界
+
+`navigationController.ts` validates the selected PDF revision before applying asynchronous SyncTeX results, including rebuilds at the same path. Forward synchronization commits local drafts before checking source freshness. `outline.ts` counts lines in one ordered scan. `searchController.ts` prepares structural filter previews while the tools are visible or structural conditions are active. The reference index refreshes when source documents change.
+
+`navigationController.ts` 在应用异步定位结果前检查当前 PDF 版本，同路径重新编译也会使旧请求失效。正向同步先提交局部草稿，再检查源码是否适用于当前 PDF。`outline.ts` 用单次有序扫描计算行号。`searchController.ts` 仅在工具可见或结构筛选生效时准备筛选预览，引用索引随源码文档变化而更新。
+
+Outline and reference destinations are resolved after draft commits. Outline rows share the same stable hierarchy identifiers for folding and navigation. Explicit text jumps center their destination within the available scroll range. Source restoration first synchronizes Monaco with the visible host dimensions, avoiding a hidden-host wrapping calculation that could leave the viewport at the document end.
+
+大纲和引用跳转在提交草稿后重新解析目标。大纲折叠与定位共用稳定的层级标识。显式文本定位在可滚动范围内居中显示。源码位置恢复先把 Monaco 布局同步为实际可见容器尺寸，避免隐藏容器下的换行计算把视口错误地留在文档末尾。
+
+`ai/conversationState.ts` preserves message and operation-report identities across cloned IPC updates. `CompanionComposer.tsx` owns typing state and delayed draft persistence, with an immediate flush when leaving the panel. Companion streaming updates are batched. Project opening and settings loading reject superseded responses to keep project settings associated with the current project. Regression coverage includes `ai-conversation-state` and `settings-request-order`.
+
+`ai/conversationState.ts` 在 IPC 克隆更新之间保留未变化的消息和操作报告，避免反复查询历史报告。`CompanionComposer.tsx` 独立管理输入和延迟草稿保存，离开面板时立即保存。宠物流式更新会批量合并。项目打开与设置读取会忽略过期响应，保证设置归属当前项目。对应回归包括 `ai-conversation-state` 和 `settings-request-order`。
+
+Filesystem entry rename/removal validates parent containment and operates on the final link entry. Compiler logging observes storage backpressure. Build directories are checked against the project boundary, and Windows target identifiers normalize path aliases and casing before cleanup. PDF discovery bounds simultaneous source reads. These paths are covered by `project-files`, `compiler-artifacts` and `compile-targets`.
+
+文件项重命名和删除检查父目录边界，并操作最终链接项本身。编译日志根据存储写入能力暂停、恢复输出读取。构建目录检查项目边界，Windows 编译目标标识在清理前统一路径别名与大小写。PDF 发现限制同时读取的源文件数。对应测试包括 `project-files`、`compiler-artifacts` 和 `compile-targets`。
+
+`toolchain-installer.ts` retries temporary Windows sharing failures when publishing an extracted TinyTeX installation. The bounded wait observes cancellation. Installation tests inject locking failures and include the recorded installation error and log in failed assertions.
+
+`toolchain-installer.ts` 在解压后的 TinyTeX 目录移动遇到 Windows 临时占用时有限重试，等待期间支持取消。安装测试会模拟锁定，并在断言失败时提供实际安装错误及日志。

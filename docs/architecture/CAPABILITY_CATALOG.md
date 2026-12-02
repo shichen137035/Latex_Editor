@@ -19,7 +19,9 @@ Availability and approval are checked at execution time. / 可用性与权限在
 | project.get_block_source | project.get_block_source | none | project |
 | project.get_blocks | project.get_blocks | none | project |
 | project.insert_block | project.insert_block | reversible | project |
+| project.list_annotations | project.list_annotations | none | project |
 | project.list_blocks | project.list_blocks | none | project |
+| project.read_annotation | project.read_annotation | none | project |
 | project.relation_find_path | project.relation_find_path | none | project |
 | project.relation_get_dependents | project.relation_get_dependents | none | project |
 | project.relation_get_display_scope | project.relation_get_display_scope | none | project |

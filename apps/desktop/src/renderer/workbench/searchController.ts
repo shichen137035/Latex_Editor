@@ -20,6 +20,7 @@ interface SearchControllerOptions {
   tree: ProjectTreeNode[];
   tabs: EditorTab[];
   activePath: string | undefined;
+  filterOptionsVisible: boolean;
   previewEnvironments: EnvironmentDefinition[];
   previewDirectives: PreviewDirectiveDefinition[];
   tabsRef: MutableRefObject<EditorTab[]>;
@@ -58,7 +59,8 @@ export function useSearchController(options: SearchControllerOptions) {
     return [...documents.values()];
   }, [projectSearchDocuments, options.tabs]);
   const directives = useMemo(() => includeNewBuiltInDirectives(options.previewDirectives), [options.previewDirectives]);
-  const filterDocuments = useMemo(() => cache.current.documents(searchDocuments, options.previewEnvironments, directives, parsePreview), [searchDocuments, options.previewEnvironments, directives]);
+  const parseFilters = options.filterOptionsVisible || filterQuery.enabled && filterQuery.blockTypes.length + filterQuery.locations.length + filterQuery.properties.length > 0;
+  const filterDocuments = useMemo(() => cache.current.documents(searchDocuments, options.previewEnvironments, directives, parsePreview, parseFilters), [searchDocuments, options.previewEnvironments, directives, parseFilters]);
   const searchedDocuments = useMemo(() => searchQuery.scope === "current-file"
     ? searchDocuments.filter(item => item.fileId === options.activePath) : searchDocuments,
   [searchDocuments, searchQuery.scope, options.activePath]);

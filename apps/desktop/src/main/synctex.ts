@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access, realpath } from "node:fs/promises";
+import { access, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SyncTexPdfPosition, SyncTexSourcePosition } from "@latex-editor/contracts" with { "resolution-mode": "import" };
 
@@ -57,6 +57,7 @@ async function run(input: ToolOptions, args: string[]): Promise<string> {
 
 export async function forwardSync(input: ToolOptions & { sourcePath: string; line: number; column: number }): Promise<SyncTexPdfPosition> {
   if (!Number.isFinite(input.line) || !Number.isFinite(input.column)) throw noMatch();
+  await assertSyncSourceCurrent(input.sourcePath, input.pdfPath);
   return parseForwardSync(await run(input, ["view", "-i", `${Math.max(1, Math.floor(input.line))}:${Math.max(1, Math.floor(input.column))}:${input.sourcePath}`, "-o", input.pdfPath]));
 }
 
@@ -69,7 +70,14 @@ export async function reverseSync(input: ToolOptions & { page: number; x: number
     if (!record.Input || !Number.isInteger(line) || line < 1) continue;
     const path = await realpath(resolve(input.root, record.Input)).catch(() => undefined);
     if (!path || !inside(root, path)) continue;
+    await assertSyncSourceCurrent(path, input.pdfPath);
     return { file: relative(root, path).replaceAll("\\", "/"), line, column: Number.isFinite(column) ? Math.max(1, Math.floor(column)) : 1 };
   }
   throw noMatch();
+}
+
+/** SyncTeX line numbers describe the compiled source, not a later saved revision. */
+export async function assertSyncSourceCurrent(sourcePath: string, pdfPath: string): Promise<void> {
+  const [source, pdf] = await Promise.all([stat(sourcePath), stat(pdfPath)]);
+  if (source.mtimeMs > pdf.mtimeMs) throw new Error("SYNCTEX_DATA_STALE: Source changed after this PDF was compiled. Recompile this PDF before synchronizing.");
 }

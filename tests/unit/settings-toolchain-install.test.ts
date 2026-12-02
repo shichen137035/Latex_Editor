@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import type * as FileSystem from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,8 +10,13 @@ import type { ToolchainInstallSelection } from "../../packages/contracts/src/too
 import { allLatexToolsReady, latexTools, LatexToolchainInstaller, toolchainSetupEnvironment, windowsTinyTexAsset } from "../../apps/desktop/src/main/toolchain-installer.js";
 import type { LatexToolchain } from "../../packages/contracts/src/settings.js";
 
+vi.mock("node:fs/promises", async importOriginal => {
+  const actual = await importOriginal<typeof FileSystem>();
+  return { ...actual, rename: vi.fn(actual.rename) };
+});
+
 const roots: string[] = [];
-afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
+afterEach(async () => { vi.mocked(rename).mockReset(); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const payload = new TextEncoder().encode("fixture archive");
 const asset = { name: "TinyTeX-1-windows-v2026.10.exe", browser_download_url: "https://github.com/rstudio/tinytex-releases/releases/download/v2026.10/TinyTeX-1-windows-v2026.10.exe", size: payload.length, digest: `sha256:${createHash("sha256").update(payload).digest("hex")}` };
 async function fixture(options: { corrupt?: boolean; broken?: boolean } = {}) {
@@ -36,8 +42,12 @@ async function fixture(options: { corrupt?: boolean; broken?: boolean } = {}) {
   return { root, target, installer, runner, fetcher, activate };
 }
 async function finish(installer: LatexToolchainInstaller) {
-  await vi.waitFor(() => expect(installer.status().running).toBe(false));
+  await vi.waitFor(() => expect(installer.status().running).toBe(false), { timeout: 5000 });
   return installer.status();
+}
+async function complete(installer: LatexToolchainInstaller) {
+  const status = await finish(installer);
+  expect(status.phase, status.error ?? status.log).toBe("complete");
 }
 
 describe("managed LaTeX installation", () => {
@@ -59,12 +69,12 @@ describe("managed LaTeX installation", () => {
     const f = await fixture();
     f.installer.start(f.target);
     expect(() => f.installer.start(f.target)).toThrow("already running");
-    expect((await finish(f.installer)).phase).toBe("complete");
+    await complete(f.installer);
     expect(f.activate).toHaveBeenCalledOnce();
     expect(f.runner).toHaveBeenCalledTimes(4);
     expect(JSON.parse(await readFile(join(f.target, ".texweave-toolchain.json"), "utf8")).distribution).toBe("tinytex");
     f.installer.start(f.target);
-    expect((await finish(f.installer)).phase).toBe("complete");
+    await complete(f.installer);
     expect(f.fetcher).toHaveBeenCalledTimes(4);
   });
   it("leaves an existing unrelated directory unchanged", async () => {
@@ -75,6 +85,26 @@ describe("managed LaTeX installation", () => {
     expect((await finish(f.installer)).error).toContain("not empty");
     expect(await readFile(join(f.target, "important.tex"), "utf8")).toBe("keep");
     expect(f.fetcher).not.toHaveBeenCalled();
+  });
+  it("retries a briefly locked extracted installation without downloading or activating twice", async () => {
+    const f = await fixture();
+    const locked = Object.assign(new Error("Freshly extracted executable is locked"), { code: "EPERM" });
+    vi.mocked(rename).mockRejectedValueOnce(locked).mockRejectedValueOnce(locked);
+    f.installer.start(f.target);
+    await complete(f.installer);
+    expect(vi.mocked(rename).mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(vi.mocked(rename).mock.calls.length).toBeLessThanOrEqual(7);
+    expect(f.fetcher).toHaveBeenCalledTimes(3);
+    expect(f.activate).toHaveBeenCalledOnce();
+  });
+  it("cancels while an extracted installation is waiting for a file lock", async () => {
+    const f = await fixture();
+    vi.mocked(rename).mockRejectedValue(Object.assign(new Error("Locked"), { code: "EBUSY" }));
+    f.installer.start(f.target);
+    await vi.waitFor(() => expect(rename).toHaveBeenCalled());
+    f.installer.cancel();
+    expect((await finish(f.installer)).phase).toBe("cancelled");
+    expect(f.activate).not.toHaveBeenCalled();
   });
   it("never executes a corrupt archive or activates an incomplete toolchain", async () => {
     const corrupt = await fixture({ corrupt: true });
@@ -125,7 +155,7 @@ describe("selectable LaTeX components", () => {
     const runner = vi.fn(async (_exe: string, args: string[], _cwd: string, _signal: AbortSignal, output: (text: string) => void) => { if (args.includes("list")) output("biber-windows-x64,true\nlatexmk,true\ncaption,false\n"); }); const refresh = vi.fn(async () => undefined);
     const installer = new LatexToolchainInstaller({ defaultDirectory: f.target, supported: true, fetch: f.fetcher as typeof fetch, run: runner, detect: async () => current, currentToolchain: () => current, activate: f.activate, refresh });
     installer.start(f.target, plan({ existing: true, autoInstall: false }));
-    expect((await finish(installer)).phase).toBe("complete");
+    await complete(installer);
     expect(f.fetcher).not.toHaveBeenCalled(); expect(f.activate).not.toHaveBeenCalled(); expect(refresh).toHaveBeenCalledOnce();
     const calls = runner.mock.calls as unknown as [string, string[]][];
     expect(calls.some(([, args]) => args.includes("caption"))).toBe(true);
@@ -146,7 +176,7 @@ describe("selectable LaTeX components", () => {
     const runner = vi.fn(async () => undefined);
     const installer = new LatexToolchainInstaller({ defaultDirectory: f.target, supported: true, fetch: f.fetcher as typeof fetch, run: runner, detect: async () => tc, activate: f.activate });
     installer.start(target, plan({ components: ["chinese"], full: true }));
-    expect((await finish(installer)).phase).toBe("complete"); expect(f.fetcher).not.toHaveBeenCalled();
+    await complete(installer); expect(f.fetcher).not.toHaveBeenCalled();
     expect((runner.mock.calls as unknown as [string, string[]][]).some(([, args]) => args.join(" ") === "packages upgrade complete")).toBe(true);
     expect(f.activate).toHaveBeenCalledWith(tc, target);
     if (process.platform === "win32") expect(environmentWithToolRuntime(join(bin, "latexmk.exe"), { Path: "system" }).PATH?.split(";").slice(0, 2)).toEqual([bin, perl]);
@@ -163,12 +193,12 @@ describe("selectable LaTeX components", () => {
   it("passes custom TeX Live components without forcing a full scheme", async () => {
     const f = await fixture();
     f.installer.start(f.target, plan({ distribution: "tinytex", customPackages: ["geometry"] }));
-    expect((await finish(f.installer)).phase).toBe("complete");
+    await complete(f.installer);
     const calls = f.runner.mock.calls as unknown as [string, string[], string, AbortSignal, unknown, NodeJS.ProcessEnv][];
     const installArgs = calls.map(call => JSON.parse(call[5]?.TEXWEAVE_TLMGR_ARGS ?? "[]") as string[]).find(args => args.includes("install") && args.includes("caption"));
     expect(installArgs).toContain("geometry"); expect(installArgs).not.toContain("scheme-full"); expect(installArgs).not.toContain("subcaption");
     f.installer.start(f.target, plan({ distribution: "tinytex", full: true }));
-    expect((await finish(f.installer)).phase).toBe("complete");
+    await complete(f.installer);
     expect(calls === f.runner.mock.calls).toBe(true);
     expect(calls.some(call => call[5]?.TEXWEAVE_TLMGR_ARGS?.includes("scheme-full"))).toBe(true);
   });

@@ -1,8 +1,10 @@
 ---
 name: companion-settings
-description: Inspect preferences, explain their location, and safely change requested settings.
+description: Find, explain, or change individual TeXWeave preferences.
 ---
 
 # Companion Settings
 
-Search for the requested preference and inspect its real schema. Read effective values and inheritance before suggesting a change. Distinguish global and project scope. Questions about how to change a setting do not authorize a change. For requested writes, prepare a minimal before/after plan, follow the current approval policy, execute, and read back the result. Explain conflicts and offer undo.
+Find the preference and read its schema, effective value, and inheritance. Identify whether the request applies globally or to a bound project.
+
+Questions about how to change a setting do not authorize a change. For requested edits, plan the smallest change, follow the current approval mode, and verify the saved value. On conflict, read the latest state. Offer Undo when available.

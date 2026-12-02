@@ -31,6 +31,18 @@ async function press(keyCode, modifiers = []) {
   page.webContents.sendInputEvent({ type: "keyDown", keyCode, modifiers });
   page.webContents.sendInputEvent({ type: "keyUp", keyCode, modifiers });
 }
+async function sourceEditorReady() {
+  await until('!!document.querySelector(".editor-surface .monaco-editor.focused")', "source position restored and focused");
+  await evaluate(`(() => {
+    const surface = document.querySelector('.editor-surface');
+    let fiber = surface[Object.keys(surface).find(key => key.startsWith('__reactFiber$'))];
+    for (; fiber; fiber = fiber.return) for (let hook = fiber.memoizedState; hook; hook = hook.next) {
+      const value = hook.memoizedState?.current;
+      if (value && typeof value.getModel === 'function' && typeof value.getAction === 'function') { window.navSourceEditor = value; return; }
+    }
+    throw new Error('Source editor not found');
+  })()`);
+}
 async function editParagraph(marker, insertion, apply = true) {
   await evaluate(`Array.from(document.querySelectorAll('.preview-content-region')).find(el => el.textContent.includes(${JSON.stringify(marker)})).click()`);
   await until('!!document.querySelector(".preview-local-editor .monaco-editor.focused")', "local editor focus");
@@ -41,7 +53,7 @@ async function editParagraph(marker, insertion, apply = true) {
   }
 }
 const source = "\\documentclass{article}\n\\usepackage{xr}\n\\externaldocument[S-]{supplement}\n\\begin{document}\n" + Array.from({ length: 40 }, (_, index) =>
-  `\\section{Section ${index}}\\label{sec:${index}}\nMarker ${index}. ${"Continuous readable prose. ".repeat(12)}${index === 0 ? "See \\ref{sec:39}. External \\ref{S-thm:external}." : ""}\n\n`
+  `${index === 25 ? "    " : ""}\\section{Section ${index}}\\label{sec:${index}}\nMarker ${index}. ${"Continuous readable prose. ".repeat(12)}${index === 0 ? "See \\ref{sec:39}. External \\ref{S-thm:external}." : ""}\n\n`
 ).join("") + "\\end{document}";
 
 async function run() {
@@ -63,24 +75,40 @@ async function run() {
   await until('!!document.querySelector(".structured-preview .preview-content-region")', "Visual preview");
   page.focus();
 
+  await evaluate(`Array.from(document.querySelectorAll('.outline-title')).find(el => el.textContent === 'Section 25').click()`);
+  const centeredHeading = title => `(() => { const root=document.querySelector('.structured-preview'), title=Array.from(root.querySelectorAll('.preview-block-title')).find(el => el.textContent.trim() === ${JSON.stringify(title)}); if(!title) return false; const r=root.getBoundingClientRect(), b=title.getBoundingClientRect(); return Math.abs((b.top+b.bottom-r.top-r.bottom)/2) < 100; })()`;
+  await until(centeredHeading("Section 25"), "indented outline heading is centered");
+  await evaluate(`Array.from(document.querySelectorAll('.outline-title')).find(el => el.textContent === 'Section 0').click()`);
+  await until(`(() => { const root=document.querySelector('.structured-preview'), title=Array.from(root.querySelectorAll('.preview-block-title')).find(el => el.textContent.trim() === 'Section 0'); return title && title.getBoundingClientRect().top < root.getBoundingClientRect().top+180; })()`, "outline return to first section");
+  await editParagraph("Marker 0", "OUTLINE_PENDING_DRAFT\n".repeat(20), false);
+  await evaluate(`Array.from(document.querySelectorAll('.outline-title')).find(el => el.textContent === 'Section 25').click()`);
+  await until(centeredHeading("Section 25"), "outline resolves its target after a pending draft shifts source offsets");
+  await until('!document.querySelector(".preview-local-editor")', "outline navigation commits the pending draft");
+  await evaluate(`Array.from(document.querySelectorAll('.outline-title')).find(el => el.textContent === 'Section 0').click()`);
+  console.log("PASS precise outline offsets for indented headings in a virtualized long document");
+
   // Source edits and a view switch may happen before cursor listeners have
   // persisted their state. An old Visual scroll position must not win.
   await evaluate('Array.from(document.querySelectorAll(".view-switch button")).find(button => button.textContent === "Code").click()');
-  await until('!!document.querySelector(".editor-surface .monaco-editor textarea")', "Code for immediate edited-source switch");
-  await delay(150);
-  await evaluate('document.querySelector(".editor-surface .monaco-editor textarea").focus()');
+  await sourceEditorReady();
   await press("END", ["control"]);
+  await until('window.navSourceEditor.getPosition().lineNumber === window.navSourceEditor.getModel().getLineCount()', "Ctrl+End reaches final source line");
   await press("HOME");
+  await until('window.navSourceEditor.getPosition().column === 1', "Home reaches final line start");
   await page.webContents.insertText("\\section{Edited view switch}\nLIVE_SOURCE_SWITCH_TARGET. " + "New prose. ".repeat(25) + "\n");
+  assert.ok(await evaluate('window.navSourceEditor.getValue().indexOf("LIVE_SOURCE_SWITCH_TARGET") > window.navSourceEditor.getValue().indexOf("Marker 39")'), "The edit must be inserted at the document end before testing navigation");
   await press("UP");
+  await until('window.navSourceEditor.getModel().getLineContent(window.navSourceEditor.getPosition().lineNumber).includes("LIVE_SOURCE_SWITCH_TARGET")', "caret enters inserted source line");
   await press("END");
+  await until('window.navSourceEditor.getPosition().column === window.navSourceEditor.getModel().getLineMaxColumn(window.navSourceEditor.getPosition().lineNumber)', "caret reaches inserted line end");
   await evaluate('Array.from(document.querySelectorAll(".view-switch button")).find(button => button.textContent === "Visual").click()');
   await until(`(() => { const root = document.querySelector('.structured-preview'); const target = Array.from(root?.querySelectorAll('.preview-content-region') ?? []).find(el => el.textContent.includes('LIVE_SOURCE_SWITCH_TARGET')); if (!target) return false; const a = root.getBoundingClientRect(), b = target.getBoundingClientRect(); return b.bottom > a.top && b.top < a.bottom && root.scrollTop > 2000; })()`, "edited source caret revealed in Visual");
+  await delay(200);
+  assert.ok(await evaluate(`(() => { const root = document.querySelector('.structured-preview'), target = Array.from(root?.querySelectorAll('.preview-content-region') ?? []).find(el => el.textContent.includes('LIVE_SOURCE_SWITCH_TARGET')); if (!target) return false; const a=root.getBoundingClientRect(), b=target.getBoundingClientRect(); return b.bottom>a.top && b.top<a.bottom; })()`), "late virtual measurements must keep the new source target visible");
   await evaluate('Array.from(document.querySelectorAll(".view-switch button")).find(button => button.textContent === "Code").click()');
-  await until('!!document.querySelector(".editor-surface .monaco-editor textarea")', "Code for second edited-source switch");
-  await delay(150);
-  await evaluate('document.querySelector(".editor-surface .monaco-editor textarea").focus()');
+  await sourceEditorReady();
   await press("HOME", ["control"]);
+  await until('window.navSourceEditor.getPosition().lineNumber === 1 && window.navSourceEditor.getPosition().column === 1', "Ctrl+Home reaches source beginning");
   await page.webContents.insertText("% Updated preamble before switching again\n");
   await evaluate('Array.from(document.querySelectorAll(".app-menus > .menu-anchor > button")).find(button => button.textContent === "View").click()');
   await until('!!document.querySelector(".app-menus .menu-popover")', "View menu");

@@ -1,8 +1,8 @@
-import { consolidateProjectMetadata } from "@latex-editor/filesystem-node";
+import { consolidateProjectMetadata, resolveSafeProjectPath } from "@latex-editor/filesystem-node";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createWriteStream, existsSync, readdirSync, statSync } from "node:fs";
-import { access, appendFile, copyFile, mkdir, readFile, readdir, realpath, rm, stat, utimes } from "node:fs/promises";
+import { access, appendFile, copyFile, mkdir, open, readFile, readdir, realpath, rm, stat, utimes } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import {
   AppError, type CompileInput, type CompileResult, type CompilerProfile, type Project, type ToolchainStatus, type LatexToolchain, type ToolStatus
@@ -20,6 +20,24 @@ export { documentOutputDirectory, pruneStaleDocumentOutputs } from "./output.js"
 const maximumTailLength = 64 * 1024;
 const maximumTimeoutMs = 300_000;
 const maximumReadableLogBytes = 32 * 1024 * 1024;
+const maximumDiagnosticLogBytes = 8 * 1024 * 1024;
+
+async function readDiagnosticLog(path: string): Promise<{ content: string; truncated: boolean }> {
+  const file = await open(path, "r");
+  try {
+    const { size } = await file.stat();
+    if (size <= maximumDiagnosticLogBytes) {
+      const buffer = Buffer.alloc(size);
+      const { bytesRead } = await file.read(buffer, 0, size, 0);
+      return { content: buffer.subarray(0, bytesRead).toString("utf8"), truncated: false };
+    }
+    const half = maximumDiagnosticLogBytes / 2;
+    const head = Buffer.alloc(half), tail = Buffer.alloc(half);
+    const first = await file.read(head, 0, half, 0);
+    const last = await file.read(tail, 0, half, size - half);
+    return { content: head.subarray(0, first.bytesRead).toString("utf8") + "\n[Middle of oversized diagnostic log omitted]\n" + tail.subarray(0, last.bytesRead).toString("utf8"), truncated: true };
+  } finally { await file.close(); }
+}
 
 const delimiter = process.platform === "win32" ? ";" : ":";
 
@@ -377,7 +395,13 @@ export class LatexmkCompilerService {
   }
 
   async pruneBuildArtifacts(root: string): Promise<void> {
-    const normalizedRoot = resolve(root), directory = resolve(normalizedRoot, ".texweave", "build");
+    const normalizedRoot = resolve(root);
+    let directory: string;
+    try { directory = await resolveSafeProjectPath(normalizedRoot, ".texweave/build", true); }
+    catch (error) {
+      if (error instanceof AppError && error.code === "FILE_NOT_FOUND") return;
+      throw error;
+    }
     let names: string[];
     try { names = await readdir(directory); }
     catch { return; }
@@ -465,9 +489,10 @@ export class LatexmkCompilerService {
     const compilationId = this.#ids.next();
     this.#inFlightArtifacts.set(compilationId, resolve(root));
     const controller = new AbortController(); this.#repairControllers.set(compilationId, controller);
+    const started = this.#clock.now();
     let repairLog = "";
     try {
-      let result = await this.#executeCompilation(root, mainFile, input, compilationId);
+      let result = await this.#executeCompilation(root, mainFile, input, compilationId, controller.signal);
       const attempted = new Set<string>();
       for (let attempt = 0; attempt < 20 && result.status === "failed" && this.#repairMissingPackages; attempt++) {
         const files = missingPackageFiles(result).filter(file => !attempted.has(file));
@@ -478,7 +503,7 @@ export class LatexmkCompilerService {
             output: text => { repairLog = (repairLog + text).slice(-16000); } });
           if (!repaired) break;
           controller.signal.throwIfAborted();
-          result = await this.#executeCompilation(root, mainFile, { ...input, forceRebuild: true }, compilationId);
+          result = await this.#executeCompilation(root, mainFile, { ...input, forceRebuild: true }, compilationId, controller.signal);
         } catch (error) {
           const cancelled = controller.signal.aborted || /^(?:LaTeX package )?Installation cancelled\.?$/i.test(error instanceof Error ? error.message : String(error));
           if (cancelled) result = { ...result, status: "cancelled", exitCode: null };
@@ -492,10 +517,16 @@ export class LatexmkCompilerService {
         if (result.logPath) await appendFile(result.logPath, "\n" + repairLog);
       }
       return result;
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+      const finished = this.#clock.now();
+      return { compilationId, mainFile, status: "cancelled", exitCode: null, startedAt: started.toISOString(), finishedAt: finished.toISOString(),
+        durationMs: Math.max(0, finished.getTime() - started.getTime()), stdoutTail: repairLog, stderrTail: "",
+        diagnostics: [{ severity: "info", source: "system", category: "build", code: "COMPILATION_CANCELLED", message: "Compilation was cancelled" }] };
     } finally { this.#repairControllers.delete(compilationId); this.#inFlightArtifacts.delete(compilationId); }
   }
 
-  async #executeCompilation(root: string, mainFile: string, input: { engine?: CompileInput["engine"]; timeoutMs?: number; outputDirectory?: string; forceRebuild?: boolean }, compilationId: string): Promise<CompileResult> {
+  async #executeCompilation(root: string, mainFile: string, input: { engine?: CompileInput["engine"]; timeoutMs?: number; outputDirectory?: string; forceRebuild?: boolean }, compilationId: string, signal: AbortSignal): Promise<CompileResult> {
     // Reject shell escape even if a profile was edited outside the resource manager.
 
     const profile = this.#profiles.getCompilerProfile();
@@ -503,6 +534,7 @@ export class LatexmkCompilerService {
       throw new AppError("RESOURCE_SCHEMA_INVALID", "Shell escape is forbidden in compiler profiles");
     }
     const toolchain = await this.detectToolchain();
+    signal.throwIfAborted();
     if (!toolchain.available) {
       throw new AppError("TOOLCHAIN_NOT_FOUND", toolchain.error ?? `latexmk was not found: ${profile.executable}`, {
         details: { executable: profile.executable }
@@ -510,7 +542,7 @@ export class LatexmkCompilerService {
     }
 
     const started = this.#clock.now();
-    const buildLogDirectory = resolve(root, ".texweave", "build");
+    const buildLogDirectory = await resolveSafeProjectPath(root, ".texweave/build", false);
     await mkdir(buildLogDirectory, { recursive: true });
     const logPath = resolve(buildLogDirectory, `${compilationId}.log`);
     const engineFlag = input.engine === "xelatex" ? "-xelatex" : input.engine === "lualatex" ? "-lualatex" : "-pdf";
@@ -534,6 +566,7 @@ export class LatexmkCompilerService {
     const sourceDirectory = dirname(resolve(root, mainFile));
     environment.TEXINPUTS = [root, sourceDirectory, environment.TEXINPUTS ?? ""].join(delimiter) + delimiter;
     environment.BIBINPUTS = [root, sourceDirectory, environment.BIBINPUTS ?? ""].join(delimiter) + delimiter;
+    signal.throwIfAborted();
     const child = spawn(profile.executable, args, {
       cwd: root,
       shell: false,
@@ -542,12 +575,17 @@ export class LatexmkCompilerService {
     });
     const logStream = createWriteStream(logPath, { encoding: "utf8", flags: "w" });
     let logError: Error | undefined;
+    const resumeOutput = () => { child.stdout.resume(); child.stderr.resume(); };
+    logStream.on("drain", resumeOutput);
     const logFinished = new Promise<void>((done) => {
       logStream.once("finish", done);
-      logStream.once("error", (error) => { logError = error; done(); });
+      logStream.once("error", (error) => { logError = error; resumeOutput(); done(); });
     });
     const writeLog = (chunk: Buffer) => {
-      if (!logError && !logStream.destroyed && !logStream.writableEnded) logStream.write(chunk);
+      if (logError || logStream.destroyed || logStream.writableEnded) return;
+      // stdout and stderr share one file. Bound its pending writes when TeX
+      // produces output faster than storage can accept it.
+      if (!logStream.write(chunk)) { child.stdout.pause(); child.stderr.pause(); }
     };
     const active: ActiveCompilation = { child };
     this.#active.set(compilationId, active);
@@ -602,22 +640,23 @@ export class LatexmkCompilerService {
       const captured = new Date();
       await utimes(pdfArtifactPath, captured, captured);
     }
-    const rawLog = await readFile(logPath, "utf8");
-    const processDiagnostics = parseLatexDiagnostics(rawLog, root, mainFile);
+    const processLog = await readDiagnosticLog(logPath);
+    const processDiagnostics = parseLatexDiagnostics(processLog.content, root, mainFile);
     const sourcePath = resolve(root, mainFile);
     const jobName = basename(sourcePath, extname(sourcePath));
     const componentLogs = await Promise.all([".log", ".blg"].map(async (extension) => {
       for (const directory of outputDirectory !== root ? [outputDirectory] : [...new Set([root, dirname(sourcePath)])]) {
-        try { return await readFile(resolve(directory, `${jobName}${extension}`), "utf8"); }
+        try { return await readDiagnosticLog(resolve(directory, `${jobName}${extension}`)); }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
       }
-      return "";
+      return { content: "", truncated: false };
     }));
-    const hasFinalToolLogs = componentLogs.some(Boolean);
+    const hasFinalToolLogs = componentLogs.some(log => Boolean(log.content));
     const recorderInputs = await readRecorderInputs(root, mainFile, args, outputDirectory !== root);
-    const finalDiagnostics = hasFinalToolLogs ? parseLatexDiagnostics(componentLogs.join("\n"), root, mainFile) : processDiagnostics;
+    const finalDiagnostics = hasFinalToolLogs ? parseLatexDiagnostics(componentLogs.map(log => log.content).join("\n"), root, mainFile) : processDiagnostics;
     const toolDiagnostics = hasFinalToolLogs ? processDiagnostics.filter((item) => ["latexmk", "bibtex", "biber", "system", "filesystem", "external"].includes(item.source)) : [];
     const diagnostics = [...new Map([...finalDiagnostics, ...toolDiagnostics].map((item) => [`${item.severity}|${item.source}|${item.code ?? ""}|${item.message}|${item.file ?? ""}|${item.line ?? ""}`, item])).values()];
+    if (processLog.truncated || componentLogs.some(log => log.truncated)) diagnostics.push({ severity: "warning", source: "system", category: "build", code: "COMPILATION_LOG_TRUNCATED", message: "Diagnostic parsing used the beginning and end of a log larger than 8 MB. The complete log remains on disk." });
     if (status === "failed" && diagnostics.every((item) => item.severity !== "error" && item.severity !== "fatal")) {
       diagnostics.push({
         severity: "error", source: "latexmk", category: "build", code: "COMPILATION_FAILED",

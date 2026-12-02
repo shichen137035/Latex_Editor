@@ -1,8 +1,8 @@
 ---
 name: latex-block-structure
-description: Understand structural and content blocks before editing a document.
+description: Inspect document hierarchy, block containment, and environment boundaries.
 ---
 
-# Latex Block Structure
+# Document block structure
 
-Locate blocks by metadata before reading source. Structural blocks organize descendants; content blocks own editable bodies. Preserve containment and environment boundaries. Read current revisions before edits, use focused ranges when practical, and inspect resulting structure after substantial changes. Derived structure metadata is not an ordinary source-edit target.
+Structural blocks organize descendants. Edit their body text through the content blocks. Preserve containment and environment boundaries, then inspect the hierarchy after substantial changes. Leave derived structure metadata to TeXWeave.

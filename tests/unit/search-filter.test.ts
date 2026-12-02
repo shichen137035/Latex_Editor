@@ -165,6 +165,15 @@ keep results`;
     expect(cache.documents(documents, DEFAULT_ENVIRONMENTS, directives, parsePreview)[1]).not.toBe(first[1]);
     cache.clear();
   });
+  it("does not parse or retain filter previews while neither the tools nor structural filtering need them", () => {
+    const cache = new PreviewFilterCache(), directives: [] = [], documents = [{ fileId: "main.tex", content: source }];
+    const first = cache.documents(documents, DEFAULT_ENVIRONMENTS, directives, parsePreview);
+    const unexpectedParse = () => { throw new Error("Inactive filter parsed the document"); };
+    expect(cache.documents([{ ...documents[0]!, content: source + " edit" }], DEFAULT_ENVIRONMENTS, directives, unexpectedParse, false)).toEqual([]);
+    const reopened = cache.documents(documents, DEFAULT_ENVIRONMENTS, directives, parsePreview);
+    expect(reopened[0]).not.toBe(first[0]);
+    expect(reopened[0]?.preview.nodes.length).toBeGreaterThan(0);
+  });
 });
 
 describe("v0.3.2 structural filter", () => {

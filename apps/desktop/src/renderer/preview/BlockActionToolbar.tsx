@@ -15,6 +15,7 @@ interface Props {
   onDisable(): void;
   onEnable(): void;
   onDelete(): void;
+  onAnnotate?: (() => void) | undefined;
 }
 
 export function BlockActionToolbar(props: Props) {
@@ -31,6 +32,7 @@ export function BlockActionToolbar(props: Props) {
     <button onClick={props.onCut}>{t("editor.context.cut")}</button>
     <button onClick={props.onDuplicate}>{t("blockOperation.duplicate")}</button>
     <button onClick={props.onPaste}>{t("blockOperation.paste")}</button>
+    {props.onAnnotate && <button onClick={props.onAnnotate}>{t("annotations.addAnnotation")}</button>}
     {props.enabledCount > 0 && <button onClick={props.onDisable}>{t("blockOperation.disable")}</button>}
     {props.disabledCount > 0 && <button onClick={props.onEnable}>{t("blockOperation.enable")}</button>}
     <button className="danger" onClick={props.onDelete}>{t("files.delete")}</button>

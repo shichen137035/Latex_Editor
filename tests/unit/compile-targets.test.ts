@@ -4,11 +4,28 @@ import { compilationTargets, pdfFileForSource, projectPdfFile, previewDocumentFo
 import { documentOutputDirectory, targetOutputArguments } from "../../packages/compiler-latexmk/src/output.js";
 import { externalDocumentPlan } from "../../packages/compiler-latexmk/src/document-dependencies.js";
 import { isStandaloneLatexDocument, latexDocumentLinks, latexDocumentPathCandidates } from "../../packages/editor-core/src/latex-source.js";
-import type { ProjectPdfDocument } from "@latex-editor/contracts";
+import type { Project, ProjectPdfDocument } from "@latex-editor/contracts";
 import { compileResultMetadata } from "../../apps/desktop/src/renderer/workbench/compileResultMetadata.js";
 import type { CompileResult } from "@latex-editor/contracts";
+import { projectPdfDocuments } from "../../apps/desktop/src/main/project-pdfs.js";
 
 describe("multiple document compilation", () => {
+  it("bounds concurrent source reads while discovering PDFs in large template collections", async () => {
+    let active = 0, maximum = 0;
+    const readText = async () => {
+      maximum = Math.max(maximum, ++active);
+      await Promise.resolve();
+      active--;
+      return { content: "A document fragment." };
+    };
+    const result = await projectPdfDocuments({ id: "project", canonicalPath: resolve(".tmp/missing-pdf-discovery-fixture") } as Project, {
+      listTree: async () => Array.from({ length: 40 }, (_, index) => ({ name: `${index}.tex`, relativePath: `templates/${index}.tex`, kind: "file" as const })),
+      readText,
+      resolveFilePath: async (_id, path) => path
+    });
+    expect(result).toEqual([]);
+    expect(maximum).toBe(16);
+  });
   it("keeps PDF bytes out of retained diagnostic results", () => {
     const result = { compilationId: "run", mainFile: "paper.tex", status: "succeeded", diagnostics: [], pdfDataUrl: "data:application/pdf;base64,large-preview", pdfArtifactPath: "artifact.pdf" } as CompileResult & { pdfDataUrl: string };
     const metadata = compileResultMetadata(result);
@@ -38,6 +55,8 @@ describe("multiple document compilation", () => {
     const second = documentOutputDirectory(root, "b/main.tex", "main.tex");
     expect(first).not.toBe(second);
     expect(first).toBe(documentOutputDirectory(root, "a\\main.tex", "main.tex"));
+    expect(first).toBe(documentOutputDirectory(root, "./a/parts/../main.tex", "main.tex"));
+    if (process.platform === "win32") expect(first).toBe(documentOutputDirectory(root, "A/MAIN.TEX", "main.tex"));
     expect(first.startsWith(resolve(root, ".texweave/build/targets"))).toBe(true);
   });
   it("overrides only output directories while retaining compiler flags", () => {

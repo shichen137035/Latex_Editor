@@ -351,6 +351,7 @@ export function App() {
   const [petSettingsOpen, setPetSettingsOpen] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProject, setActiveProject] = useState<Project>();
+  const projectNavigation = useRef(0);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [warningDismissed, setWarningDismissed] = useState(false);
   const [compilerSettings, setCompilerSettings] = useState(false);
@@ -360,16 +361,23 @@ export function App() {
   const environments = configured.length ? includeNewBuiltInEnvironments(configured) : DEFAULT_ENVIRONMENTS;
   const refreshStyleResources = async () => { const next = await window.latexEditor!.styleResources.list(); setStyleResources(next); };
   const openProject = async (project: Project) => {
+    const sequence = ++projectNavigation.current;
     const opened = await window.latexEditor!.projects.open(project.id);
-    setProjects(await window.latexEditor!.projects.list());
+    if (sequence !== projectNavigation.current) return;
+    const nextProjects = await window.latexEditor!.projects.list();
+    if (sequence !== projectNavigation.current) return;
+    setProjects(nextProjects);
     await settings.load(project.id);
+    if (sequence !== projectNavigation.current) return;
     await settings.set("lastProject", project.id);
+    if (sequence !== projectNavigation.current) return;
     setActiveProject(opened);
   };
   useEffect(() => {
     let cancelled = false;
+    const sequence = projectNavigation.current;
     void window.latexEditor!.projects.list().then(async (items) => {
-      if (cancelled) return;
+      if (cancelled || sequence !== projectNavigation.current) return;
       setProjects(items);
       const last = items.find((item) => item.id === store.global("lastProject"));
       if (store.global("restoreProject") && last) await openProject(last);
@@ -382,6 +390,7 @@ export function App() {
     setActiveProject(current => current?.id === updated.id ? updated : current);
   }), []);
   useEffect(() => window.latexEditor!.projects.onCleared(ids => {
+    projectNavigation.current += 1;
     clearProjectViewCaches(ids);
     setProjects([]); setActiveProject(undefined);
     void settings.load();
@@ -399,7 +408,10 @@ export function App() {
       }).then((allow) => lifecycle.completeClose(requestId, allow)).catch(() => lifecycle.completeClose(requestId, false));
     });
   }, []);
-  const onHome = () => { void settings.load().then(() => setActiveProject(undefined)); };
+  const onHome = () => {
+    const sequence = ++projectNavigation.current;
+    void settings.load().then(() => { if (sequence === projectNavigation.current) setActiveProject(undefined); });
+  };
   return <><ThemeRuntime /><HelpMode disabled={setupOpen}/><FirstRunSetup onActiveChange={setSetupOpen}/><div inert={setupOpen}>{activeProject && <div style={{ position: "fixed", inset: 0, overflow: "hidden", display: libraryOpen ? "none" : undefined }}><Workbench key={activeProject.id} project={activeProject} projects={projects} environments={environments} onHome={onHome} onSwitch={(project) => void openProject(project)} onOpenLibrary={() => setLibraryOpen(true)}/></div>}
     {!activeProject && !libraryOpen && <ProjectDirectory projects={projects} onProjectsChange={setProjects} onOpen={(project) => void openProject(project)} onOpenLibrary={() => setLibraryOpen(true)} styleResources={styleResources} onRefreshResources={refreshStyleResources}/>}
     {libraryOpen && <div className="app-shell library-app-shell" style={{ position: "fixed", inset: 0, zIndex: 40, overflow: "auto" }}><ReferenceLibraryPage projects={projects} returnToProject={Boolean(activeProject)} onBack={() => setLibraryOpen(false)}/></div>}

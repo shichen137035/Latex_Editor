@@ -59,6 +59,16 @@ describe("document navigation transactions", () => {
     expect(f.request?.nonce).toBe(2);
   });
 
+  it("resolves a semantic target after a local draft moves it, and ignores a removed target", async () => {
+    const f = fixture();
+    f.options.prepareNavigation = () => { f.tabsRef.current[0]!.content = "Inserted draft.\n" + f.source; return true; };
+    await f.controller.navigateTo("main.tex", () => ({ offset: f.tabsRef.current[0]!.content.indexOf("Third") }));
+    expect(f.request?.offset).toBe("Inserted draft.\n".length + f.source.indexOf("Third"));
+    const previous = f.request;
+    await f.controller.navigateTo("main.tex", () => undefined);
+    expect(f.request).toBe(previous);
+  });
+
   it("ignores another file's or an unmounted model and clamps the fallback after deletion", () => {
     const f = fixture();
     f.options.sourcePositions.current.set("main.tex", { offset: 999, scrollTop: 240 });
@@ -188,6 +198,51 @@ describe("document navigation transactions", () => {
     expect(f.read).not.toHaveBeenCalled();
     expect(f.request).toBeUndefined();
     expect(f.history.canBack).toBe(false);
+  });
+
+  it.each(["forward", "reverse"] as const)("discards %s SyncTeX results after switching the selected PDF", async kind => {
+    const f = fixture();
+    let finish!: (target: { file: string; line: number; column: number; page: number; x: number; y: number }) => void;
+    const pending = new Promise<Parameters<typeof finish>[0]>(resolve => { finish = resolve; });
+    f.options.api = { ...f.options.api, synctex: { [kind]: vi.fn(() => pending) } } as unknown as NonNullable<typeof f.options.api>;
+    const pdfFileRef = { current: "main.pdf" }; f.options.pdfFileRef = pdfFileRef;
+    const syncing = kind === "forward" ? f.controller.forwardSyncToPdf("main.tex", 2, 1) : f.controller.reverseSyncFromPdf(1, 10, 20);
+    pdfFileRef.current = "supplement.pdf";
+    finish({ file: "notes.tex", line: 2, column: 1, page: 2, x: 72, y: 100 }); await syncing;
+    expect(f.options.setPdfTarget).not.toHaveBeenCalled();
+    expect(f.read).not.toHaveBeenCalled();
+    expect(f.request).toBeUndefined();
+  });
+
+  it("checks the reverse-sync target for unsaved edits before navigating", async () => {
+    const f = fixture();
+    f.options.api = { ...f.options.api, synctex: { reverse: vi.fn(async () => ({ file: "notes.tex", line: 2, column: 1 })) } } as unknown as NonNullable<typeof f.options.api>;
+    f.options.canSync = path => path !== "notes.tex";
+    await f.controller.reverseSyncFromPdf(1, 10, 20);
+    expect(f.read).not.toHaveBeenCalled(); expect(f.request).toBeUndefined();
+  });
+
+  it.each(["forward", "reverse"] as const)("discards %s sync results when the same PDF is rebuilt", async kind => {
+    const f = fixture();
+    let finish!: (target: { file: string; line: number; column: number; page: number; x: number; y: number }) => void;
+    const pending = new Promise<Parameters<typeof finish>[0]>(resolve => { finish = resolve; });
+    f.options.api = { ...f.options.api, synctex: { [kind]: vi.fn(() => pending) } } as unknown as NonNullable<typeof f.options.api>;
+    const revision = { current: 1 }; f.options.pdfRevisionRef = revision;
+    const syncing = kind === "forward" ? f.controller.forwardSyncToPdf("main.tex", 2, 1) : f.controller.reverseSyncFromPdf(1, 10, 20);
+    revision.current++;
+    finish({ file: "notes.tex", line: 2, column: 1, page: 2, x: 72, y: 100 }); await syncing;
+    expect(f.options.setPdfTarget).not.toHaveBeenCalled();
+    expect(f.read).not.toHaveBeenCalled();
+  });
+
+  it("commits Preview drafts before deciding whether forward sync can use the compiled source", async () => {
+    const f = fixture(), forward = vi.fn();
+    f.options.api = { ...f.options.api, synctex: { forward } } as unknown as NonNullable<typeof f.options.api>;
+    f.options.prepareNavigation = () => { f.tabsRef.current[0]!.dirty = true; return true; };
+    f.options.canSync = () => !f.tabsRef.current[0]!.dirty;
+    await f.controller.forwardSyncToPdf("main.tex", 2, 1);
+    expect(f.tabsRef.current[0]!.dirty).toBe(true);
+    expect(forward).not.toHaveBeenCalled();
   });
 
   it("keeps the history stack intact when a dirty Preview draft declines navigation", async () => {

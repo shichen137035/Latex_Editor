@@ -10,9 +10,11 @@ const root = path.resolve(__dirname, "../../..");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const releaseRoot = path.join(root, "release");
 const nsis = process.argv.includes("--nsis");
+const requestedOutput = process.argv.slice(2).find(arg => !arg.startsWith("--"));
 const latestFile = path.join(releaseRoot, nsis ? "latest-nsis.json" : "latest.json");
-const defaultOutput = fs.existsSync(latestFile) ? path.join(releaseRoot, JSON.parse(fs.readFileSync(latestFile, "utf8")).directory) : path.join(releaseRoot, manifest.version);
-const outputDirectory = path.resolve(process.argv.slice(2).find(arg => !arg.startsWith("--")) ?? defaultOutput);
+const latest = !requestedOutput && fs.existsSync(latestFile) ? JSON.parse(fs.readFileSync(latestFile, "utf8")) : undefined;
+const defaultDirectory = nsis ? `${manifest.version}-nsis` : manifest.version;
+const outputDirectory = path.resolve(requestedOutput ?? path.join(releaseRoot, latest?.version === manifest.version ? latest.directory : defaultDirectory));
 const appDirectory = path.join(outputDirectory, "win-unpacked");
 const archivePath = path.join(appDirectory, "resources", "app.asar");
 
@@ -86,7 +88,7 @@ async function checkStartup(archiveHash, portable = false) {
 
 async function verify() {
   const lock = JSON.parse(fs.readFileSync(path.join(root, "package-lock.json"), "utf8"));
-  if (lock.packages?.[""]?.version !== manifest.version) throw new Error("package-lock version does not match package.json.");
+  if (lock.version !== manifest.version || lock.packages?.[""]?.version !== manifest.version) throw new Error("package-lock version does not match package.json.");
   requireFile(archivePath, "application archive");
   requireFile(path.join(appDirectory, "TeXWeave.exe"), "unpacked executable");
   const entries = new Set(asar.listPackage(archivePath).map(entry => entry.replaceAll("\\", "/").replace(/^\/+/, "")));
